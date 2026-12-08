@@ -1,3 +1,54 @@
+# brarchive-Decryptor
+
+A cross-platform Minecraft Bedrock archive decryptor and extractor for Android and Windows, based on brarchive.
+
+## Features
+
+- Batch decryption of Bedrock archive files
+- Folder and ZIP file processing
+- APK resource and behavior pack extraction
+- Automatic code formatting
+- Light and dark themes
+- Multilingual interface
+- Android and Windows support
+
+## Supported Languages
+
+- 简体中文
+- 繁體中文
+- English
+- Français
+- Русский
+- Español
+- 한국어
+
+## Project Structure
+
+- `decryptor/app/` — Android application
+- `decryptor/windows/` — Windows application
+- `decryptor/localization/` — Localization resources
+- `crates/` — Upstream brarchive Rust library
+
+## Downloads
+
+[GitHub Releases](https://github.com/Jumao15071/brarchive-Decryptor/releases)
+
+## Version
+
+- Decryptor: v1.2.0
+
+## Upstream Project
+
+This project is based on [bedrock-crustaceans/brarchive](https://github.com/bedrock-crustaceans/brarchive).
+
+Thanks to the original authors and contributors.
+
+The original project and third-party license notices are retained in this repository.
+
+---
+
+## Original brarchive Documentation
+
 # brarchive-rs
 
 [![Crates.io Version](https://img.shields.io/crates/v/brarchive)](https://crates.io/crates/brarchive)

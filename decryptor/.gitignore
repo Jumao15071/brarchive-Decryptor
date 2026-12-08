@@ -1,0 +1,43 @@
+# Build outputs and local tool state
+.gradle/
+.kotlin/
+.idea/
+*.iml
+local.properties
+build/
+dist/
+bin/
+obj/
+out/
+
+# SDKs, caches, downloaded tools, and local inputs
+/.android-sdk/
+/_npm-cache/
+/_tools/
+/data/
+/decrypted/
+*.jar
+*.aar
+*.zip
+*.tgz
+*.tar.gz
+*.brarchive
+*.apk
+*.aab
+*.exe
+
+# Local signing and credentials
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+key.properties
+keystore.properties
+.env
+.env.*
+
+# OS metadata
+.DS_Store
+Thumbs.db

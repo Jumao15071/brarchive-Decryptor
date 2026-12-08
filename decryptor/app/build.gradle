@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def releaseVersion = new groovy.json.JsonSlurper().parse(file('version.json'))
+
+android {
+    namespace 'org.bedrockarchive.mobile'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'org.bedrockarchive.mobile'
+        minSdk 26
+        targetSdk 34
+        versionCode releaseVersion.versionCode
+        versionName releaseVersion.versionName
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    sourceSets {
+        main.assets.srcDir rootProject.file('../localization')
+    }
+}
+
+android.applicationVariants.configureEach { variant ->
+    variant.outputs.configureEach {
+        outputFileName = "brarchive解包器-v${variant.versionName}.apk"
+    }
+}
