@@ -2,48 +2,62 @@
 
 A cross-platform Minecraft Bedrock archive decryptor and extractor for Android and Windows, based on brarchive.
 
-## Features
+基于 brarchive 开发的 Minecraft 基岩版跨平台解密与解包工具，支持 Android 和 Windows 平台。
 
-- Batch decryption of Bedrock archive files
-- Folder and ZIP file processing
-- APK resource and behavior pack extraction
-- Automatic code formatting
-- Light and dark themes
-- Multilingual interface
-- Android and Windows support
+## Features / 功能特性
 
-## Supported Languages
+- Batch decryption of Bedrock archive files / 批量解密基岩版归档文件
+- Folder and ZIP file processing / 支持文件夹及 ZIP 压缩包处理
+- APK resource and behavior pack extraction / 支持从 APK 中提取资源包与行为包
+- Automatic code formatting / 自动代码格式化
+- Light and dark themes / 浅色与深色主题
+- Multilingual interface / 多语言界面
+- Android and Windows support / 支持 Android 和 Windows 平台
 
-- 简体中文
-- 繁體中文
-- English
-- Français
-- Русский
-- Español
-- 한국어
+## Supported Languages / 支持语言
 
-## Project Structure
+| Language / 语言 | Native Name / 本地名称 |
+| --- | --- |
+| Simplified Chinese | 简体中文 |
+| Traditional Chinese | 繁體中文 |
+| English | English |
+| French | Français |
+| Russian | Русский |
+| Spanish | Español |
+| Korean | 한국어 |
 
-- `decryptor/app/` — Android application
-- `decryptor/windows/` — Windows application
-- `decryptor/localization/` — Localization resources
-- `crates/` — Upstream brarchive Rust library
+## Project Structure / 项目结构
 
-## Downloads
+| Directory / 目录 | Description / 说明 |
+| --- | --- |
+| `decryptor/app/` | Android application / Android 客户端 |
+| `decryptor/windows/` | Windows application / Windows 客户端 |
+| `decryptor/localization/` | Localization resources / 多语言本地化资源 |
+| `crates/` | Upstream brarchive Rust library / 上游 brarchive Rust 库 |
 
-[GitHub Releases](https://github.com/Jumao15071/brarchive-Decryptor/releases)
+## Downloads / 下载
 
-## Version
+Download the latest version from [GitHub Releases](https://github.com/Jumao15071/brarchive-Decryptor/releases).
 
-- Decryptor: v1.2.0
+请前往 [GitHub Releases](https://github.com/Jumao15071/brarchive-Decryptor/releases) 下载最新版本。
 
-## Upstream Project
+## Version / 版本信息
+
+- Decryptor version / 解包器版本：`v1.2.0`
+
+## Upstream Project / 上游项目
 
 This project is based on [bedrock-crustaceans/brarchive](https://github.com/bedrock-crustaceans/brarchive).
 
+本项目基于 [bedrock-crustaceans/brarchive](https://github.com/bedrock-crustaceans/brarchive) 开发。
+
 Thanks to the original authors and contributors.
 
+感谢原项目作者及所有贡献者。
+
 The original project and third-party license notices are retained in this repository.
+
+本仓库保留原项目及第三方许可证声明。
 
 ---
 
