@@ -1,0 +1,21 @@
+param([Parameter(Mandatory=$true)][string]$Work)
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot -Parent
+$release = (& "$project/windows/build-exe.ps1").FullName
+$bytes = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($release))
+if (!$bytes.Contains('requestedExecutionLevel level="asInvoker" uiAccess="false"')) {
+    throw 'Missing two-stage startup manifest'
+}
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
+$test = Join-Path $Work 'VerifyStartup.exe'
+& $compiler /nologo /target:exe /codepage:65001 "/out:$test" "$project\windows\src\Startup.cs" "$PSScriptRoot\VerifyStartup.cs"
+if ($LASTEXITCODE) { throw 'Startup test compiler failed' }
+& $test
+if ($LASTEXITCODE) { throw 'Startup tests failed' }
+$files = Get-ChildItem "$project/windows/src/*.cs" -Exclude Program.cs | ForEach-Object FullName
+$assets = "$project\localization"
+$probe = Join-Path $Work 'VerifyWindows.exe'
+& $compiler /nologo /target:exe /codepage:65001 "/out:$probe" "/resource:$assets\strings.tsv,strings.tsv" "/resource:$assets\mcb-schema.txt,mcb-schema.txt" /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll @files "$PSScriptRoot\VerifyWindows.cs"
+if ($LASTEXITCODE) { throw 'Test compiler failed' }
+$probe
+

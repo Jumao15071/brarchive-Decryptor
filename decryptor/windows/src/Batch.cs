@@ -11,27 +11,32 @@ internal sealed class Batch
 {
     private const int JsonLimit = 4 * 1024 * 1024;
     private readonly CancellationToken token;
-    private readonly bool format;
+    private readonly Schemas external;
+    private readonly bool format, restore, only;
     private readonly Action<int, int, string> progress;
     private readonly Stopwatch progressClock = Stopwatch.StartNew();
     private readonly byte[] buffer = new byte[64 * 1024];
     private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> inputPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly Result result = new Result();
     private string conflictRoot = "_conflicts";
 
     internal sealed class Result
     {
         internal int Archives, Failed, Extracted, Copied, Formatted, FormatSkipped, Conflicts;
+        internal int McbFound, McbDecoded, McbSkipped;
         internal readonly List<string> Problems = new List<string>();
 
         internal string Summary()
         {
-            return string.Join("\n",
+            string summary = string.Join("\n",
                 Strings.Get("summary_archives", Archives - Failed, Archives),
                 Strings.Get("summary_files", Extracted, Copied),
                 Strings.Get("summary_format", Formatted, FormatSkipped),
                 Strings.Get("summary_conflicts", Conflicts));
+            if (McbDecoded + McbSkipped > 0) summary += "\n" + Strings.Get("summary_mcb", McbDecoded, McbSkipped);
+            return summary;
         }
     }
 
@@ -41,9 +46,12 @@ internal sealed class Batch
         internal Func<Stream> Open;
     }
 
-    internal Batch(bool format, CancellationToken token, Action<int, int, string> progress)
+    internal Batch(bool format, bool restore, bool only, CancellationToken token, Action<int, int, string> progress, Schemas external = null)
     {
+        this.external = external;
         this.format = format;
+        this.restore = restore;
+        this.only = only;
         this.token = token;
         this.progress = progress;
     }
@@ -64,11 +72,30 @@ internal sealed class Batch
                 throw new IOException(Strings.Get("output_inside_source"));
             return Write(ReadFolder(root), destination);
         }
-        if (!source.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(source))
+        if (File.Exists(source) && IsSingle(source))
+        {
+            return Write(new List<Item> { new Item
+            {
+                Path = Paths.Validate(Path.GetFileName(source)),
+                Open = () => File.OpenRead(source)
+            } }, destination);
+        }
+        if (!IsContainer(source) || !File.Exists(source))
             throw new IOException(Strings.Get("invalid_source"));
         using (var input = File.OpenRead(source))
         using (var zip = new ZipArchive(input, ZipArchiveMode.Read))
             return Write(ReadZip(zip), destination);
+    }
+
+    internal static bool IsSingle(string path)
+    {
+        return Mcb.IsFile(path) || Archive.IsArchive(path) || path.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsContainer(string path)
+    {
+        return path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".mcpack", StringComparison.OrdinalIgnoreCase);
     }
 
     private List<Item> ReadFolder(string root)
@@ -117,6 +144,7 @@ internal sealed class Batch
         foreach (Item item in items)
         {
             token.ThrowIfCancellationRequested();
+            inputPaths.Add(item.Path);
             roots.Add(item.Path.Split('/')[0]);
             if (item.Open != null && Archive.IsArchive(item.Path))
             {
@@ -126,7 +154,6 @@ internal sealed class Batch
                 if (Archive.IsArchive(top)) roots.Add(top.Substring(0, top.Length - Archive.Extension.Length));
             }
         }
-        if (archives.Count == 0) throw new InvalidDataException(Strings.Get("no_archives"));
         for (int suffix = 2; roots.Contains(conflictRoot); suffix++) conflictRoot = "_conflicts_" + suffix;
         result.Archives = archives.Count;
         string temporary = Path.Combine(Path.GetDirectoryName(destination), ".brarchive-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -144,14 +171,13 @@ internal sealed class Batch
                         token.ThrowIfCancellationRequested();
                         if (item.Open == null)
                         {
-                            if (!item.Path.Split('/').Contains(Archive.Marker, StringComparer.OrdinalIgnoreCase))
+                            if (!only && !item.Path.Split('/').Contains(Archive.Marker, StringComparer.OrdinalIgnoreCase))
                                 AddDirectory(zip, item.Path);
                         }
                         else if (!Archive.IsArchive(item.Path))
                         {
                             using (Stream input = item.Open())
-                                WriteFile(zip, item.Path, input, -1, format);
-                            result.Copied++;
+                                if (WriteFile(zip, item.Path, input, -1, format)) result.Copied++;
                         }
                         else continue;
                         Report(++done, items.Count, item.Path);
@@ -159,10 +185,13 @@ internal sealed class Batch
                     foreach (Item item in archives)
                     {
                         token.ThrowIfCancellationRequested();
-                        Unpack(zip, item);
+                        Unpack(zip, item, Path.GetDirectoryName(destination));
                         Report(++done, items.Count, item.Path);
                     }
-                    if (result.Failed == result.Archives)
+                    if (only && result.McbFound == 0 && result.Failed == 0) throw new InvalidDataException(Strings.Get("no_mcb"));
+                    if (result.Archives == 0 && result.McbFound == 0)
+                        throw new InvalidDataException(Strings.Get("no_archives"));
+                    if (result.Archives > 0 && result.Failed == result.Archives && result.McbFound == 0)
                         throw new InvalidDataException(Strings.Get("all_failed") + "\n" + string.Join("\n", result.Problems));
                 }
             }
@@ -186,7 +215,42 @@ internal sealed class Batch
         }
     }
 
-    private void Unpack(ZipArchive zip, Item item)
+    // ZIP entry streams cannot seek. Buffer small archives and spill larger
+    // ones next to the output, where we have already created the ZIP.
+    private Stream Stage(Stream input, string outputDirectory)
+    {
+        const int limit = 16 * 1024 * 1024;
+        Stream storage = new MemoryStream();
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int read = input.Read(buffer, 0, buffer.Length);
+                if (read == 0) break;
+                if (storage is MemoryStream && storage.Length + read > limit)
+                {
+                    string path = Path.Combine(outputDirectory, ".brarchive-stage-" + Guid.NewGuid().ToString("N") + ".tmp");
+                    using (var memory = (MemoryStream)storage)
+                    {
+                        storage = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite,
+                            FileShare.None, buffer.Length, FileOptions.DeleteOnClose);
+                        memory.WriteTo(storage);
+                    }
+                }
+                storage.Write(buffer, 0, read);
+            }
+            storage.Position = 0;
+            return storage;
+        }
+        catch
+        {
+            storage.Dispose();
+            throw;
+        }
+    }
+
+    private void Unpack(ZipArchive zip, Item item, string outputDirectory)
     {
         Stream input = null;
         Stream staged = null;
@@ -198,14 +262,7 @@ internal sealed class Batch
             {
                 prefix = Archive.Prefix(item.Path);
                 input = item.Open();
-                if (!input.CanSeek)
-                {
-                    string temp = Path.Combine(Path.GetTempPath(), "brarchive-" + Guid.NewGuid().ToString("N") + ".tmp");
-                    staged = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-                        buffer.Length, FileOptions.DeleteOnClose);
-                    Transfer(input, staged, -1);
-                    staged.Position = 0;
-                }
+                if (!input.CanSeek) staged = Stage(input, outputDirectory);
                 entries = Archive.Read(staged ?? input, token);
             }
             catch (Exception ex)
@@ -232,8 +289,8 @@ internal sealed class Batch
                     result.Conflicts++;
                 }
                 archive.Position = entry.Offset;
-                WriteFile(zip, path, archive, entry.Length, format && !conflict);
-                result.Extracted++;
+                if (WriteFile(zip, path, archive, entry.Length, format && !conflict)) result.Extracted++;
+                else if (conflict) result.Conflicts--;
             }
         }
         finally
@@ -287,65 +344,103 @@ internal sealed class Batch
         directories.UnionWith(Parents(path));
     }
 
-    private void WriteFile(ZipArchive zip, string path, Stream input, long length, bool pretty)
+    private bool WriteFile(ZipArchive zip, string path, Stream input, long length, bool pretty)
     {
         if (files.ContainsKey(path) || IsBlocked(path))
             throw new InvalidDataException(Strings.Get("output_conflict", path));
-        directories.UnionWith(Parents(path));
-        using (Stream output = zip.CreateEntry(path, CompressionLevel.Fastest).Open())
-        {
-            bool json = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase);
-            if (pretty && json && length <= JsonLimit)
-                files.Add(path, FormatJson(input, output, length));
-            else
-            {
-                if (pretty && json) result.FormatSkipped++;
-                files.Add(path, Transfer(input, output, length));
-            }
-        }
-    }
-
-    private byte[] FormatJson(Stream input, Stream output, long length)
-    {
         using (var memory = new MemoryStream())
         using (var hash = SHA256.Create())
         {
-            long limit = length >= 0 ? length : JsonLimit + 1L;
-            while (memory.Length < limit)
+            ReadUpTo(input, memory, length < 0 ? 4 : Math.Min(4, length));
+            bool binary = Mcb.HasMagic(memory.ToArray()) || Mcb.IsFile(path);
+            if (only && !binary) return false;
+            if (binary) result.McbFound++;
+            bool json = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase);
+            bool process = binary ? restore : pretty && json;
+            byte[] replacement = null;
+            if (process)
             {
-                token.ThrowIfCancellationRequested();
-                int read = input.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - memory.Length));
-                if (read == 0)
+                ReadUpTo(input, memory, length < 0 ? JsonLimit + 1L : Math.Min(length, JsonLimit + 1L));
+                if (binary)
                 {
-                    if (length >= 0) throw new EndOfStreamException();
-                    break;
+                    string target = Mcb.IsFile(path) ? path.Substring(0, path.Length - 4) + ".json" : path;
+                    replacement = DecodeMcb(memory, path, target);
+                    if (replacement != null) path = target;
                 }
-                memory.Write(buffer, 0, read);
-            }
-            byte[] bytes = memory.ToArray();
-            if (bytes.Length > JsonLimit)
-            {
-                hash.TransformBlock(bytes, 0, bytes.Length, null, 0);
-                output.Write(bytes, 0, bytes.Length);
-                result.FormatSkipped++;
-                return Transfer(input, output, -1, hash);
-            }
-            byte[] formatted = bytes;
-            bool mcb = bytes.Length >= 4 && bytes[0] == 0x7f && bytes[1] == 'M' && bytes[2] == 'C' && bytes[3] == 'B';
-            if (bytes.Length > 0 && !mcb)
-            {
-                try
+                else if (memory.Length > 0)
                 {
-                    formatted = Archive.Utf8.GetBytes(JsonLayout.Format(Archive.Utf8.GetString(bytes), token));
-                    result.Formatted++;
+                    replacement = FormatJson(memory.ToArray());
                 }
-                catch (ArgumentException) { result.FormatSkipped++; }
-                catch (FormatException) { result.FormatSkipped++; }
             }
-            output.Write(formatted, 0, formatted.Length);
-            return hash.ComputeHash(bytes);
+
+            directories.UnionWith(Parents(path));
+            using (Stream output = zip.CreateEntry(path, CompressionLevel.Fastest).Open())
+            {
+                byte[] original = memory.ToArray();
+                if (replacement != null)
+                {
+                    output.Write(replacement, 0, replacement.Length);
+                    files.Add(path, hash.ComputeHash(original));
+                }
+                else
+                {
+                    output.Write(original, 0, original.Length);
+                    hash.TransformBlock(original, 0, original.Length, null, 0);
+                    files.Add(path, Transfer(input, output, length < 0 ? -1 : length - original.Length, hash));
+                }
+            }
         }
+        return true;
+    }
+
+    private void ReadUpTo(Stream input, MemoryStream memory, long limit)
+    {
+        while (memory.Length < limit)
+        {
+            token.ThrowIfCancellationRequested();
+            int read = input.Read(buffer, 0, (int)Math.Min(buffer.Length, limit - memory.Length));
+            if (read == 0) return;
+            memory.Write(buffer, 0, read);
+        }
+    }
+
+    private byte[] DecodeMcb(MemoryStream memory, string path, string target)
+    {
+        try
+        {
+            if (memory.Length > JsonLimit) throw new InvalidDataException("MCB exceeds 4 MiB");
+            if (path != target && (inputPaths.Contains(target) || files.ContainsKey(target) || IsBlocked(target)))
+                throw new InvalidDataException(Strings.Get("output_conflict", target));
+            byte[] bytes = Archive.Utf8.GetBytes(Mcb.Schema.Decode(memory.ToArray(), token, external));
+            result.McbDecoded++;
+            return bytes;
+        }
+        catch (Exception error)
+        {
+            if (!(error is IOException || error is InvalidDataException
+                    || error is ArgumentException || error is FormatException)) throw;
+            result.McbSkipped++;
+            if (result.Problems.Count < 30) result.Problems.Add(Strings.Get("mcb_preserved", path, error.Message));
+            return null;
+        }
+    }
+
+    private byte[] FormatJson(byte[] source)
+    {
+        if (source.Length <= JsonLimit)
+        {
+            try
+            {
+                byte[] formatted = Archive.Utf8.GetBytes(JsonLayout.Format(Archive.Utf8.GetString(source), token));
+                result.Formatted++;
+                return formatted;
+            }
+            catch (ArgumentException) { }
+            catch (FormatException) { }
+        }
+        result.FormatSkipped++;
+        return null;
     }
 
     private byte[] Transfer(Stream input, Stream output, long length)

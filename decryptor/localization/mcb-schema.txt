@@ -1,0 +1,59 @@
+# MCB layouts verified on Bedrock Dedicated Server 1.26.70.3.
+# Fields are in binary order. * = counted array, ? = presence byte.
+# A field named - checks and consumes a literal without emitting JSON.
+root minecraft:voxel_shape 1.21.110 VoxelShape
+root minecraft:crafting_items_catalog 1.26.50 Catalog
+root minecraft:poi_block 1.26.40 PoiBlock
+root minecraft:poi_tag 1.26.40 PoiTag
+root minecraft:item 1.26.70 Item
+root tiers 1.21.30 *TradeTier
+
+record Description identifier=string
+record VoxelShape description=Description shape=Shape
+record Shape boxes=*Box
+record Box min=vec3 max=vec3
+
+record Catalog categories=*Category
+record Category category_name=string groups=*CatalogGroup
+record CatalogGroup group_identifier=?GroupIdentifier items=*string
+record GroupIdentifier name=string icon=?string
+
+record PoiBlock description=Description tickets=u8 usable_distance=u8 blocks=*string tags=*string
+record PoiTag description=Description children=*string parents=*string
+
+record Item description=ItemDescription components=components
+record ItemDescription identifier=string menu_category=MenuCategory
+record MenuCategory category=string group=nonempty is_hidden_in_commands=bool
+component minecraft:block_placer BlockPlacer
+component minecraft:bundle_interaction BundleInteraction
+component minecraft:compostable Compostable
+component minecraft:cooldown Cooldown
+component minecraft:display_name DisplayName
+component minecraft:hand_equipped bool
+component minecraft:icon Icon
+component minecraft:max_stack_size i16
+component minecraft:projectile Projectile
+component minecraft:storage_item StorageItem
+component minecraft:storage_weight_limit StorageWeightLimit
+component minecraft:storage_weight_modifier StorageWeightModifier
+component minecraft:tags Tags
+component minecraft:throwable Throwable
+record BlockPlacer block=string -=hex00 replace_block_item=bool aligned_placement=bool
+record BundleInteraction num_viewable_slots=u32
+record Compostable composting_chance=u8
+record Cooldown category=string duration=f32 type=string
+record DisplayName value=string
+record Icon textures=strings
+record Projectile minimum_critical_power=f32 projectile_entity=string
+record StorageItem max_slots=u32 allow_nested_storage_items=bool banned_items=*strings allowed_items=*strings
+record StorageWeightLimit max_weight_limit=u32
+record StorageWeightModifier weight_in_storage_item=u32
+record Tags tags=*string
+record Throwable do_swing_animation=bool min_draw_duration=f32 max_draw_duration=f32 launch_power_scale=f32 max_launch_power=f32 scale_power_by_draw_duration=bool
+
+record TradeTier groups=*TradeGroup total_exp_required=u32
+record TradeGroup num_to_select=i32 trades=*Trade
+record Trade wants=*choice gives=*choice trader_exp=u32 max_uses=i32 reward_exp=bool weight=i32
+record TradeItem quantity=Quantity item=string -=hex00020000000000000000 price_multiplier=f32
+record Quantity min=u32 max=u32
+

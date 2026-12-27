@@ -1,290 +1,44 @@
-# brarchive-Decryptor
+# brarchive 解包器 v1.5.3
 
-A cross-platform Minecraft Bedrock archive decryptor and extractor for Android and Windows, based on brarchive.
+Android 8.0+ 和 Windows 10/11 离线解包 Minecraft 基岩版资源。支持文件夹、ZIP、MCPACK、单个 BRArchive 和 MCB，也能识别文件名为 .json 的编译文档。Android 还可从 APK 提取资源包和行为包。两端使用 Java 和 C#，无需安装 Rust 或 Node.js。
 
-基于 brarchive 开发的 Minecraft 基岩版跨平台解密与解包工具，支持 Android 和 Windows 平台。
+[使用说明](使用说明.md) · [参考项目与许可](decryptor/THIRD_PARTY_NOTICES.md)
 
-## Features / 功能特性
+## Windows 权限与临时文件
 
-- Batch decryption of Bedrock archive files / 批量解密基岩版归档文件
-- Folder and ZIP file processing / 支持文件夹及 ZIP 压缩包处理
-- APK resource and behavior pack extraction / 支持从 APK 中提取资源包与行为包
-- Automatic code formatting / 自动代码格式化
-- Light and dark themes / 浅色与深色主题
-- Multilingual interface / 多语言界面
-- Android and Windows support / 支持 Android 和 Windows 平台
+Windows v1.5.3 双击启动后先说明权限用途。点击「确定」后，按 Windows 提示批准或输入管理员凭据。点击「取消」退出。已获得管理员权限时直接进入主界面。管理员权限适用于整个程序，请只打开可信的文件。命令行请从管理员终端运行。若无法拖入文件，请用「选择文件」或「选择文件夹」。网址若仍被拒绝，请复制链接到浏览器，并查看提示中的 Win32 错误码。 Android 保持 v1.5.1。ZIP 内单个归档不超过 16 MiB 时在内存处理，较大归档在输出 ZIP 所在目录暂存。
 
-## Supported Languages / 支持语言
+## 快速开始
 
-| Language / 语言 | Native Name / 本地名称 |
-| --- | --- |
-| Simplified Chinese | 简体中文 |
-| Traditional Chinese | 繁體中文 |
-| English | English |
-| French | Français |
-| Russian | Русский |
-| Spanish | Español |
-| Korean | 한국어 |
+1. 使用内置六类布局时可直接选游戏文件。需要外部规则时，先打开「导入或切换规则」，导入一个 Schema ZIP 或文件夹，确认版本、文件数和来源。
+2. 打开「还原 MCB 为 JSON」。需要保留其他资源时关闭「仅提取 MCB」。普通 JSON / JSONC 的格式化可单独开关。
+3. 选择游戏输入和一个新 ZIP 保存位置，查看完成统计。源文件不变。失败的 MCB 保留原始字节，界面最多列出前 30 条问题。
+4. 可以在「导入或切换规则」里切换本次会话导入过的来源。重启后恢复内置规则。外部模式不混用内置表，适合独立验证。
 
-## Project Structure / 项目结构
+## 选择 Schema
 
-| Directory / 目录 | Description / 说明 |
-| --- | --- |
-| `decryptor/app/` | Android application / Android 客户端 |
-| `decryptor/windows/` | Windows application / Windows 客户端 |
-| `decryptor/localization/` | Localization resources / 多语言本地化资源 |
-| `crates/` | Upstream brarchive Rust library / 上游 brarchive Rust 库 |
+| 测试输入 | 外部导出 | 结果 |
+| --- | --- | --- |
+| 1.26.71.1 | [stable-1.26.70](https://github.com/bedrock-apis/bds-docs/archive/refs/heads/stable-1.26.70.zip) · 1.26.70.3 | 312 / 312 |
+| 1.27.0.22 | [preview](https://github.com/bedrock-apis/bds-docs/archive/refs/heads/preview.zip) · 测试时为 1.27.0.22 | 384 / 384 |
 
-## Downloads / 下载
+Preview 分支会更新。一次只导入一个版本，GitHub 下载的外层目录无需删除。优先扫描 metadata/json_schemas，否则递归查找含 $id 的 JSON。独立目录需要一并提供依赖文件，根文档用 title 标识 MCB 名称，亦支持带 format_version 的封装定义。相同域重复 $id 会导致导入失败。
 
-Download the latest version from [GitHub Releases](https://github.com/Jumao15071/brarchive-Decryptor/releases).
+解码器按 MCB 头中的文档名和版本查找定义，优先精确版本，再选不高于目标的最近数值版本，最后尝试无版本定义。支持本地 $ref、JSON Pointer、x-ordinal-index、x-underlying-type、可选字段、数组、映射、组件和已知 oneOf 策略。只在内存里解析引用，不下载远程定义。
 
-请前往 [GitHub Releases](https://github.com/Jumao15071/brarchive-Decryptor/releases) 下载最新版本。
+这套实现面向 Bedrock cereal 元数据。普通校验用 JSON Schema 可能缺少二进制信息。尚不支持任意外部 schema-config.json / JSONPath 策略。新增的特殊编码仍可能需要更新程序。单份 Schema 和 MCB 上限均为 4 MiB，导入的 JSON 合计上限为 32 MiB，最多 10000 份定义。Android 导入的 Schema ZIP 上限为 64 MiB。
 
-## Version / 版本信息
+## Windows 命令行
 
-- Decryptor version / 解包器版本：`v1.2.0`
+~~~powershell
+& '.\brarchive解包器-v1.5.3.exe' --unpack '.\bedrock-server-1.27.0.22.zip' '.\result.zip' --schema '.\bds-docs-preview.zip' --mcb-only
+~~~
 
-## Upstream Project / 上游项目
+省略 --schema 使用内置布局，省略 --mcb-only 导出整个资源树。--raw 保留原始内容。退出码 0 表示成功，2 表示部分失败，1 表示未生成结果。
 
-This project is based on [bedrock-crustaceans/brarchive](https://github.com/bedrock-crustaceans/brarchive).
+## 构建和测试
 
-本项目基于 [bedrock-crustaceans/brarchive](https://github.com/bedrock-crustaceans/brarchive) 开发。
+- [Android](decryptor/app/README.md) · [Windows](decryptor/windows/README.md) · [双端测试与复现](decryptor/tests/README.md)
+- [上游及第三方许可](decryptor/THIRD_PARTY_NOTICES.md) · [BRArchive 格式](FORMAT.md)
 
-Thanks to the original authors and contributors.
-
-感谢原项目作者及所有贡献者。
-
-The original project and third-party license notices are retained in this repository.
-
-本仓库保留原项目及第三方许可证声明。
-
----
-
-## Original brarchive Documentation
-
-# brarchive-rs
-
-[![Crates.io Version](https://img.shields.io/crates/v/brarchive)](https://crates.io/crates/brarchive)
-[![Crates.io Total Downloads](https://img.shields.io/crates/d/brarchive)](https://crates.io/crates/brarchive)
-[![Crates.io MSRV (version)](https://img.shields.io/crates/msrv/brarchive/0.5.0)](https://crates.io/crates/brarchive)
-[![Crates.io License](https://img.shields.io/crates/l/brarchive)](https://github.com/theaddonn/brarchive-rs/blob/main/LICENSE)
-
-A library and CLI for the **Bedrock Archive** (`.brarchive`) format, the bundling format
-Mojang uses to pack the files inside Minecraft Bedrock Edition resource and behavior packs.
-Entries are usually JSON, but newer packs also embed compiled binary data, and brarchive-rs
-handles both.
-
-It ships in three flavours:
-
-| | Package | Install |
-|---|---|---|
-| **CLI** | [`brarchive-cli`](https://crates.io/crates/brarchive-cli) on crates.io | `cargo install brarchive-cli` |
-| **Rust library** | [`brarchive`](https://crates.io/crates/brarchive) on crates.io | `cargo add brarchive` |
-| **JavaScript / TypeScript** | [`@bedrock-crustaceans/brarchive`](https://jsr.io/@bedrock-crustaceans/brarchive) on JSR | `deno add jsr:@bedrock-crustaceans/brarchive` |
-
-The binary format itself is documented in [FORMAT.md](FORMAT.md).
-
-## Installation
-
-### CLI
-
-Install from crates.io:
-
-```shell
-cargo install brarchive-cli
-```
-
-> **Note:** the package is called `brarchive-cli` (the plain `brarchive` name is the
-> library), but the installed binary is just `brarchive`.
-
-Prebuilt binaries for Linux, macOS, and Windows are also attached to every
-[GitHub release](https://github.com/theaddonn/brarchive-rs/releases), so you can skip the
-build entirely: download the one for your platform and put it somewhere on your `PATH`.
-
-Verify it works:
-
-```shell
-brarchive --help
-```
-
-### Rust library
-
-```shell
-cargo add brarchive
-```
-
-### JavaScript / TypeScript
-
-The same code is compiled to WebAssembly and published to JSR:
-
-```shell
-deno add jsr:@bedrock-crustaceans/brarchive
-```
-
-For Node, Bun, or other npm-based projects, use the JSR installer instead:
-
-```shell
-npx jsr add @bedrock-crustaceans/brarchive
-```
-
-See [crates/wasm/README.md](crates/wasm/README.md) for the full API.
-
-## CLI Usage
-
-| Subcommand | Description |
-|---|---|
-| `encode` | Bundle a folder into a `.brarchive` |
-| `decode` | Extract a `.brarchive` into a folder |
-| `list` | Print the entry names in an archive without extracting anything |
-
-Each subcommand takes either a single `.brarchive` file or, with `--recursive`, a whole
-pack whose archives live under `__brarchive/`.
-
-### Options at a glance
-
-| Option | Applies to | Description |
-|---|---|---|
-| `--recursive` | all | Operate on a whole pack: every archive under `__brarchive/` |
-| `--skip-root` | `encode` | Leave files in the pack's top-level directory loose, like a vanilla pack |
-| `--dedup` | `encode` | Store identical file contents only once |
-| `--pretty` | `decode` | Write JSON entries with a 2-space indent instead of minified |
-| `--overwrite` | `decode` | Replace files that already exist instead of stopping |
-| `--delete-source` | `encode`, `decode` | Remove the originals once the archive is written / extracted |
-
-### `encode`
-
-Bundle a folder into one archive:
-
-```shell
-brarchive encode path/to/dir output.brarchive
-```
-
-Walk a whole pack and mirror its directory tree into `__brarchive/`, writing one archive
-per folder:
-
-```shell
-brarchive encode path/to/pack --recursive
-```
-
-Files in the top-level directory itself (`manifest.json`, `pack_icon.png`, and so on) are
-bundled into `__brarchive/__root__.brarchive`, and `decode --recursive` puts them back at
-the root. Mojang leaves those files loose, so pass `--skip-root` if you want the same
-layout as a vanilla pack:
-
-```shell
-brarchive encode path/to/pack --recursive --skip-root
-```
-
-Add `--dedup` to store identical file contents only once, and `--delete-source` to remove
-the originals once the archive is written:
-
-```shell
-brarchive encode path/to/dir output.brarchive --dedup --delete-source
-```
-
-### `decode`
-
-Extract a single archive into a folder:
-
-```shell
-brarchive decode output.brarchive path/to/out/
-```
-
-Extract every archive under a pack's `__brarchive/` folder in one go:
-
-```shell
-brarchive decode path/to/pack --recursive
-```
-
-Each archive is unpacked into the directory its path under `__brarchive/` mirrors, so
-`__brarchive/textures/ui.brarchive` lands in `textures/ui/`. That directory is merged
-into, not emptied, so loose files that were never archived (textures, sounds, and so on)
-are left alone.
-
-If an entry would replace a file that already exists, the decode stops before writing
-anything. Pass `--overwrite` to replace those files instead, for example when
-re-extracting a pack:
-
-```shell
-brarchive decode path/to/pack --recursive --overwrite
-```
-
-Mojang ships the JSON inside these archives minified, and by default the CLI writes each
-entry back exactly as stored. Pass `--pretty` to get readable JSON with a 2-space indent.
-Entries that are not JSON, such as the compiled binary MCB files Bedrock now embeds, are
-always written untouched so nothing gets corrupted:
-
-```shell
-brarchive decode output.brarchive path/to/out/ --pretty
-```
-
-`--delete-source` works here too and removes the archive after a successful decode.
-
-### `list`
-
-Print the entry names in an archive without extracting anything:
-
-```shell
-brarchive list output.brarchive
-```
-
-Or list the contents of every archive in a pack:
-
-```shell
-brarchive list path/to/pack --recursive
-```
-
-## Rust Library Usage
-
-```rust
-use std::collections::BTreeMap;
-
-// Walk the entries without copying: each one is a name and the byte range of its
-// contents in the archive, checked to lie inside it
-for entry in brarchive::entries(&bytes)? {
-    let entry = entry?;
-    let contents: &[u8] = &bytes[entry.range];
-}
-
-// Just the names
-let names = brarchive::entries(&bytes)?
-    .map(|entry| entry.map(|entry| entry.name))
-    .collect::<Result<Vec<&str>, _>>()?;
-
-// Deserialize into anything that implements FromIterator<(String, Vec<u8>)>.
-// Content comes back as raw bytes, since an archive can hold binary entries.
-let map: BTreeMap<String, Vec<u8>> = brarchive::deserialize(&bytes)?;
-let vec: Vec<(String, Vec<u8>)>    = brarchive::deserialize(&bytes)?;
-
-// Entries that hold text can be turned back into a String when you need one
-let text = String::from_utf8(map["entity.json"].clone())?;
-
-// Serialize any iterable of key/value pairs. Keys are entry names; values are
-// bytes, so &str, String, Vec<u8>, and &[u8] all work.
-brarchive::serialize([("entity.json", r#"{"id":"zombie"}"#)])?;
-brarchive::serialize(&map)?;
-
-// Serialize with options, for example deduplicating identical content
-brarchive::serialize_with(&map, brarchive::SerializeOptions { dedup: true })?;
-```
-
-## JavaScript / TypeScript Usage
-
-```ts
-import { deserialize, list, serialize } from "@bedrock-crustaceans/brarchive";
-
-const bytes = serialize({ "entity.json": '{"id":"zombie"}' });
-list(bytes);                           // ["entity.json"]
-deserialize(bytes).get("entity.json"); // Uint8Array
-```
-
-See [crates/wasm/README.md](crates/wasm/README.md) for the full API.
-
-## Format
-
-See [FORMAT.md](FORMAT.md) for the binary format specification.
-
-## License
-
-See [LICENSE](LICENSE).
+GitHub Actions 运行外部规则合成测试与最新稳定版内置规则测试。仓库不包含游戏文件、完整 BDS 导出、SDK 或签名密钥。APK 离线脚本使用本机调试密钥，正式发布应单独管理签名。

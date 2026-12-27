@@ -11,25 +11,31 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.zip.ZipFile;
 
 final class Job {
-    enum Source { FOLDER, ZIP, APK }
+    enum Source { FOLDER, ZIP, APK, SINGLE }
 
+    private final Context context;
     private final ContentResolver resolver;
     private final Strings strings;
     private final File cache;
     private final Uri source;
     private final Uri destination;
     private final Source type;
-    private final boolean pretty;
+    private final Schemas schemas;
+    private final boolean pretty, restore, only;
     private volatile boolean cancelled;
     volatile State state;
     final String outputName;
+    private final String sourceName;
 
-    Job(Context context, Strings strings, Uri source, Uri destination, Source type, boolean pretty, String outputName) {
+    Job(Context context, Strings strings, Uri source, Uri destination, Source type, boolean pretty, boolean restore, boolean only, String outputName, String sourceName, Schemas schemas) {
+        this.schemas = schemas;
+        this.context = context;
         this.resolver = context.getContentResolver();
         this.strings = strings;
         this.cache = context.getCacheDir();
@@ -37,7 +43,10 @@ final class Job {
         this.destination = destination;
         this.type = type;
         this.pretty = pretty;
+        this.restore = restore;
+        this.only = only;
         this.outputName = outputName;
+        this.sourceName = sourceName;
         this.state = new State(strings.get("preparing"), 0, 0, false);
     }
 
@@ -64,13 +73,27 @@ final class Job {
 
     private void run() {
         try {
-            Batch.Result result = type == Source.FOLDER ? unpackFolder() : unpackZip();
+            Batch.Result result;
+            switch (type) {
+                case FOLDER:
+                    result = unpackFolder();
+                    break;
+                case SINGLE:
+                    List<Batch.Item> items = new ArrayList<>();
+                    items.add(new Batch.Item(Batch.safePath(sourceName), () -> DeviceFiles.open(resolver, source)));
+                    result = unpack(items);
+                    break;
+                default:
+                    result = unpackZip();
+            }
             String summary = String.join("\n",
-                    strings.get(result.failed == 0 ? "done" : "partial"),
+                    strings.get(result.failed + result.mcbSkipped == 0 ? "done" : "partial"),
                     strings.get("saved", outputName),
                     strings.get("summary_archives", result.archives - result.failed, result.archives),
                     strings.get("summary_files", result.extracted, result.copied),
                     strings.get("summary_format", result.formatted, result.formatSkipped));
+            if (result.mcbDecoded + result.mcbSkipped > 0) summary += "\n" + strings.get("summary_mcb", result.mcbDecoded, result.mcbSkipped);
+            if (schemas != null) summary += "\nSchema " + schemas.version + " · " + schemas.count;
             if (result.conflicts > 0) summary += "\n" + strings.get("summary_conflicts", result.conflicts);
             if (!result.problems.isEmpty()) summary += "\n\n" + String.join("\n", result.problems);
             state = new State(summary, 1, 1, true);
@@ -123,7 +146,7 @@ final class Job {
         if (stream == null) throw new Strings.Problem("cannot_write");
         try (BufferedOutputStream output = new BufferedOutputStream(stream, 128 * 1024)) {
             String processing = strings.get("processing");
-            Batch batch = new Batch(cache, strings, pretty, this::check,
+            Batch batch = new Batch(cache, strings, new Mcb(context.getAssets().open("mcb-schema.txt"), schemas), pretty, restore, only, this::check,
                     (done, total, path) -> state = new State(processing + "\n" + path, done, total, false));
             return batch.run(items, output, type == Source.APK);
         }

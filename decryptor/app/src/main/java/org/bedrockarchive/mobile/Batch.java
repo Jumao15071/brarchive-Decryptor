@@ -30,7 +30,9 @@ final class Batch {
     private static final int JSON_LIMIT = 4 * 1024 * 1024;
     private final File cache;
     private final Strings strings;
-    private final boolean pretty;
+    private final Mcb mcb;
+    private final Set<String> inputPaths = new HashSet<>();
+    private final boolean pretty, restore, only;
     private final Runnable check;
     private final Progress progress;
     private final byte[] buffer = new byte[64 * 1024];
@@ -39,10 +41,13 @@ final class Batch {
     private final Result result = new Result();
     private String conflictRoot = "_conflicts";
 
-    Batch(File cache, Strings strings, boolean pretty, Runnable check, Progress progress) {
+    Batch(File cache, Strings strings, Mcb mcb, boolean pretty, boolean restore, boolean only, Runnable check, Progress progress) {
         this.cache = cache;
         this.strings = strings;
+        this.mcb = mcb;
         this.pretty = pretty;
+        this.restore = restore;
+        this.only = only;
         this.check = check;
         this.progress = progress;
     }
@@ -73,6 +78,7 @@ final class Batch {
         int formatted;
         int formatSkipped;
         int conflicts;
+        int mcbFound, mcbDecoded, mcbSkipped;
         final List<String> problems = new ArrayList<>();
 
         void problem(String message) {
@@ -142,6 +148,7 @@ final class Batch {
         for (Item item : items) {
             check.run();
             String path = safePath(item.path);
+            inputPaths.add(path);
             int slash = path.indexOf('/');
             roots.add(slash < 0 ? path : path.substring(0, slash));
             if (item.open != null && isArchive(path)) {
@@ -151,11 +158,8 @@ final class Batch {
                 roots.add(firstSlash < 0 ? prefix : prefix.substring(0, firstSlash));
             }
         }
-        if (archives.isEmpty()) {
-            if (!allowLoosePacks) throw new Strings.Problem("no_archives");
-            if (items.stream().noneMatch(item -> item.open != null)) {
-                throw new Strings.Problem("no_apk_packs");
-            }
+        if (allowLoosePacks && items.stream().noneMatch(item -> item.open != null)) {
+            throw new Strings.Problem("no_apk_packs");
         }
         for (int suffix = 2; roots.contains(conflictRoot); suffix++) conflictRoot = "_conflicts_" + suffix;
         result.archives = archives.size();
@@ -166,13 +170,12 @@ final class Batch {
             for (Item item : items) {
                 check.run();
                 if (item.open == null) {
-                    if (!insideArchiveTree(item.path) && !item.path.equals(PACK_DIR)
+                    if (!only && !insideArchiveTree(item.path) && !item.path.equals(PACK_DIR)
                             && !item.path.endsWith("/" + PACK_DIR)) addDirectory(zip, item.path);
                 } else if (!isArchive(item.path)) {
                     try (InputStream input = item.open.open()) {
-                        files.put(item.path, write(zip, item.path, input, false));
+                        if (write(zip, item.path, input, false)) result.copied++;
                     }
-                    result.copied++;
                 } else {
                     continue;
                 }
@@ -189,9 +192,13 @@ final class Batch {
                 } finally {
                     staged.delete();
                 }
-                if (result.failed == result.archives) {
+                if (result.failed == result.archives && result.mcbFound == 0) {
                     throw new IOException(strings.get("all_failed") + "\n" + String.join("\n", result.problems));
                 }
+            }
+            if (only && result.mcbFound == 0) throw new Strings.Problem("no_mcb");
+            if (archives.isEmpty() && result.mcbFound == 0 && !allowLoosePacks) {
+                throw new Strings.Problem("no_archives");
             }
         }
         return result;
@@ -245,8 +252,8 @@ final class Batch {
                     path = conflictPath(path, item.path);
                     result.conflicts++;
                 }
-                files.put(path, write(zip, path, range.open(file), conflict));
-                result.extracted++;
+                if (write(zip, path, range.open(file), conflict)) result.extracted++;
+                else if (conflict) result.conflicts--;
             }
         }
     }
@@ -292,16 +299,57 @@ final class Batch {
         return false;
     }
 
-    private byte[] write(ZipOutputStream zip, String path, InputStream input, boolean conflict) throws IOException {
+    private boolean write(ZipOutputStream zip, String path, InputStream input, boolean conflict) throws IOException {
         if (files.containsKey(path) || blocked(path)) throw new Strings.Problem("output_conflict", path);
-        markParents(path);
         MessageDigest digest = sha256();
         DigestInputStream content = new DigestInputStream(input, digest);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        readUpTo(content, bytes, 4);
+        boolean binary = Mcb.hasMagic(bytes.toByteArray()) || Mcb.isFile(path);
+        if (only && !binary) return false;
+        if (binary) result.mcbFound++;
+        boolean formatJson = !conflict && pretty && isJson(path) && !binary;
+        byte[] replacement = null;
+        if ((restore && binary) || formatJson) {
+            readUpTo(content, bytes, JSON_LIMIT + 1);
+            if (binary) {
+                try {
+                    if (bytes.size() > JSON_LIMIT) throw new IOException("MCB exceeds 4 MiB");
+                    String target = Mcb.isFile(path) ? path.substring(0, path.length() - 4) + ".json" : path;
+                    if (!target.equals(path) && (inputPaths.contains(target) || files.containsKey(target) || blocked(target))) {
+                        throw new Strings.Problem("output_conflict", target);
+                    }
+                    replacement = mcb.decode(bytes.toByteArray(), check).getBytes(StandardCharsets.UTF_8);
+                    path = target;
+                    result.mcbDecoded++;
+                } catch (IOException | IllegalArgumentException error) {
+                    result.mcbSkipped++;
+                    result.problem(strings.get("mcb_preserved", path, strings.describe(error)));
+                }
+            } else if (bytes.size() > 0) {
+                replacement = formatJson(bytes.toByteArray());
+            }
+        }
+        markParents(path);
         zip.putNextEntry(new ZipEntry(path));
-        if (!conflict && pretty && isJson(path)) writeJson(zip, content);
-        else drain(content, zip);
+        if (replacement != null) {
+            zip.write(replacement);
+        } else {
+            bytes.writeTo(zip);
+            drain(content, zip);
+        }
         zip.closeEntry();
-        return digest.digest();
+        files.put(path, digest.digest());
+        return true;
+    }
+
+    private void readUpTo(InputStream input, ByteArrayOutputStream bytes, int limit) throws IOException {
+        while (bytes.size() < limit) {
+            check.run();
+            int count = input.read(buffer, 0, Math.min(buffer.length, limit - bytes.size()));
+            if (count < 0) return;
+            bytes.write(buffer, 0, count);
+        }
     }
 
     private static boolean isJson(String path) {
@@ -309,37 +357,19 @@ final class Batch {
         return lower.endsWith(".json") || lower.endsWith(".jsonc");
     }
 
-    private void writeJson(ZipOutputStream zip, InputStream input) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        while (bytes.size() <= JSON_LIMIT) {
-            check.run();
-            int count = input.read(buffer, 0, Math.min(buffer.length, JSON_LIMIT + 1 - bytes.size()));
-            if (count < 0) break;
-            bytes.write(buffer, 0, count);
+    private byte[] formatJson(byte[] source) {
+        if (source.length <= JSON_LIMIT) {
+            try {
+                String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source)).toString();
+                byte[] formatted = JsonLayout.format(text, check).getBytes(StandardCharsets.UTF_8);
+                result.formatted++;
+                return formatted;
+            } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException ignored) {
+                // Preserve data that cannot be formatted.
+            }
         }
-        if (bytes.size() > JSON_LIMIT) {
-            bytes.writeTo(zip);
-            drain(input, zip);
-            result.formatSkipped++;
-            return;
-        }
-        byte[] source = bytes.toByteArray();
-        if (source.length == 0 || (source.length >= 4
-                && source[0] == 0x7f && source[1] == 'M' && source[2] == 'C' && source[3] == 'B')) {
-            zip.write(source);
-            return;
-        }
-        byte[] formatted;
-        try {
-            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(source)).toString();
-            formatted = JsonLayout.format(text, check).getBytes(StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException error) {
-            zip.write(source);
-            result.formatSkipped++;
-            return;
-        }
-        zip.write(formatted);
-        result.formatted++;
+        result.formatSkipped++;
+        return null;
     }
 
     private byte[] digest(InputStream input) throws IOException {

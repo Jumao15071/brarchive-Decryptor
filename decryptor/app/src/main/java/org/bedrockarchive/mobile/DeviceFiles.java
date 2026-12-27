@@ -39,7 +39,7 @@ final class DeviceFiles {
                     check.run();
                     String id = cursor.getString(0);
                     Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, id);
-                    if (sameDocument(document, output)) continue;
+                    if (output != null && sameDocument(document, output)) continue;
                     String name = cursor.getString(1);
                     if (name == null || name.indexOf('/') >= 0) throw new Strings.Problem("bad_filename");
                     String path = folder.prefix + Batch.safePath(name);
