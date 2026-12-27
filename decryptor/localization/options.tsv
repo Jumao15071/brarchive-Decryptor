@@ -1,0 +1,14 @@
+--format-all-json	格式化普通 JSON
+--json-format compact	紧凑 JSON
+--indent-char tab	使用制表符
+--report	逐归档报告
+--list-all	列出全部详情
+--list	仅列出错误
+--fail-fast	出错即停
+--discard-failed	丢弃失败项
+--no-empty-dirs	省略空目录
+--split-archives	分开同名目录
+--no-recursive	仅顶层目录
+--in-place	在输入副本内展开
+--overwrite	覆盖输出同名项
+--force	清空输出副本

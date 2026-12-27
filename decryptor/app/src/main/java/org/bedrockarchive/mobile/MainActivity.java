@@ -33,7 +33,10 @@ import android.widget.Toast;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final int SCHEMA_ZIP=5, SCHEMA_FOLDER=6;
+    private static final int SCHEMA_ZIP=5, SCHEMA_FOLDER=6, EXPORT_RULES=7, RULE_NAME=8, IMPORT_ONLINE=9;
+    private android.widget.Spinner guidePicker;
+    private String pendingRules, pendingOnline, onlineGuess;
+    private android.app.AlertDialog guideDialog;
     private Button schemaButton;
     private TextView schemaInfo, schemaHint;
     private Catalog catalog = new Catalog();
@@ -44,6 +47,7 @@ public final class MainActivity extends Activity {
         volatile Schemas current;
         volatile String label;
         volatile String error;
+        volatile String onlineMessage;
         final java.util.LinkedHashMap<Uri,String> recent = new java.util.LinkedHashMap<>();
     }
 
@@ -76,7 +80,7 @@ public final class MainActivity extends Activity {
     private Button openFolderButton;
     private Button openZipButton;
     private Button cancelButton;
-    private Switch pretty, restore, only;
+    private Switch pretty, restore, only, jsonOnly;
     private TextView status;
     private ProgressBar progress;
 
@@ -104,9 +108,12 @@ public final class MainActivity extends Activity {
             source = saved.getParcelable("source");
             sourceRequest = saved.getInt("sourceRequest");
             sourceName = saved.getString("name");
+            pendingRules=saved.getString("pendingRules");
+            pendingOnline=saved.getString("pendingOnline");
         }
         createScreen(saved == null || saved.getBoolean("pretty", true));
         only.setChecked(saved != null && saved.getBoolean("only", false));
+        jsonOnly.setChecked(saved != null && saved.getBoolean("jsonOnly", false));
         restore.setChecked(saved == null || saved.getBoolean("restore", true));
     }
 
@@ -129,6 +136,9 @@ public final class MainActivity extends Activity {
         output.putParcelable("source", source);
         output.putInt("sourceRequest", sourceRequest);
         output.putString("name", sourceName);
+        output.putString("pendingRules",pendingRules);
+        output.putString("pendingOnline",pendingOnline);
+        output.putBoolean("jsonOnly", jsonOnly.isChecked());
         output.putBoolean("only", only.isChecked());
         output.putBoolean("restore", restore.isChecked());
         output.putBoolean("pretty", pretty.isChecked());
@@ -136,6 +146,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (isFinishing() && job != null && !job.state.finished) job.cancel();
+        if(versionDialog!=null) versionDialog.dismiss();
         super.onDestroy();
     }
 
@@ -187,6 +198,9 @@ public final class MainActivity extends Activity {
         guide.setOnClickListener(v -> showDocument(strings.get("manual"),null));
         actions.addView(guide,new LinearLayout.LayoutParams(0,-2,1f));
         add(rules,actions,10);
+        Button advanced = button(strings.get("advanced"), false);
+        advanced.setOnClickListener(v -> startActivity(new Intent(this, AdvancedActivity.class)));
+        add(rules,advanced,8);
 
         LinearLayout choices = panel();
         add(page, choices, 16);
@@ -232,8 +246,16 @@ public final class MainActivity extends Activity {
         only.setTextSize(16);
         only.setMinHeight(dp(48));
         only.setThumbTintList(pretty.getThumbTintList());
-        only.setOnCheckedChangeListener((button, checked) -> pretty.setEnabled(!checked));
         add(choices, only, 0);
+        jsonOnly = new Switch(this);
+        jsonOnly.setText(strings.get("json_only"));
+        jsonOnly.setTextColor(textColor);
+        jsonOnly.setTextSize(16);
+        jsonOnly.setMinHeight(dp(48));
+        jsonOnly.setThumbTintList(pretty.getThumbTintList());
+        only.setOnCheckedChangeListener((v, checked) -> { if (checked) jsonOnly.setChecked(false); });
+        jsonOnly.setOnCheckedChangeListener((v, checked) -> { if (checked) only.setChecked(false); });
+        add(choices, jsonOnly, 0);
         add(choices, label(strings.get("format_note"), 14, muted), 0);
 
         LinearLayout details = panel();
@@ -280,16 +302,38 @@ public final class MainActivity extends Activity {
         Button references = button(strings.get("references"), false);
         references.setOnClickListener(v -> showReferences());
         add(page, references, 8);
+        add(page, actionLink(strings.get("clear_web_cache"),()->{
+            new android.app.AlertDialog.Builder(this).setTitle(strings.get("clear_web_cache"))
+                .setMessage(strings.get("cache_confirm")).setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(android.R.string.ok,(dialog,which)->{
+                    try{
+                        // This application no longer initializes WebView. Clear only its old HTTP cache.
+                        java.nio.file.Path legacy=getCacheDir().toPath().resolve("org.chromium.android_webview");
+                        if(java.nio.file.Files.isDirectory(legacy,java.nio.file.LinkOption.NOFOLLOW_LINKS)){
+                            try(java.util.stream.Stream<java.nio.file.Path> paths=java.nio.file.Files.walk(legacy)){
+                                java.nio.file.Path[] entries=paths.sorted(java.util.Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new);
+                                for(java.nio.file.Path item:entries)java.nio.file.Files.deleteIfExists(item);
+                            }
+                        }
+                        Toast.makeText(this,strings.get("cache_done"),Toast.LENGTH_LONG).show();
+                    }catch(Exception error){Toast.makeText(this,error.toString(),Toast.LENGTH_LONG).show();}
+                }).show();
+        }),4);
     }
 
     private void updateHint() {
         schemaHint.setText(strings.get(!restore.isChecked() ? "schema_off" :
-                catalog.current==null ? "schema_hint" : "schema_note"));
+                catalog.current==null ? "auto_hint" : catalog.current.bundled ? "schema_hint" : "schema_note"));
     }
 
     private void browse(String url) {
         try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url))); }
-        catch (ActivityNotFoundException e) { Toast.makeText(this,url,Toast.LENGTH_LONG).show(); }
+        catch (ActivityNotFoundException | SecurityException e) {
+            TextView address=label(url,15,textColor);
+            address.setTextIsSelectable(true);
+            LinearLayout content=column();add(content,address,8);
+            showSheet(strings.get("copy_target"),content);
+        }
     }
 
     private TextView actionLink(String name, Runnable action) {
@@ -301,13 +345,178 @@ public final class MainActivity extends Activity {
         return link;
     }
 
-    private void showSheet(String title, LinearLayout content) {
+    private android.app.AlertDialog showSheet(String title, LinearLayout content) {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(panelColor);
         content.setPadding(dp(20),dp(12),dp(20),dp(16));
         scroll.addView(content);
-        new android.app.AlertDialog.Builder(this).setTitle(title).setView(scroll)
+        return new android.app.AlertDialog.Builder(this).setTitle(title).setView(scroll)
                 .setPositiveButton(android.R.string.ok,null).show();
+    }
+
+    private java.io.File ruleDir(){return new java.io.File(getFilesDir(),"BDS");}
+
+    private void askOnline(String suggested){
+        if(catalog.busy || (job!=null&&!job.state.finished))return;
+        LinearLayout form=column();
+        form.setPadding(dp(20),dp(10),dp(20),dp(12));
+        form.setBackgroundColor(panelColor);
+        add(form,label(strings.get("online_prompt"),15,textColor),2);
+        add(form,label(strings.get("online_examples"),14,textColor),4);
+        android.widget.EditText input=new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setTextColor(textColor);
+        input.setHintTextColor(muted);
+        input.setHint("26.51 / 27.10");
+        if(suggested!=null)input.setText(suggested.replace("-preview",""));
+        add(form,input,8);
+        android.widget.CheckBox preview=new android.widget.CheckBox(this);
+        preview.setText(strings.get("online_preview"));
+        preview.setTextColor(textColor);
+        preview.setChecked(suggested!=null&&suggested.endsWith("-preview"));
+        add(form,preview,6);
+        Button go=button(strings.get("online_open"),true);
+        add(form,go,10);
+        add(form,label(strings.get("online_steps"),14,textColor),8);
+        Button pickZip=button(strings.get("online_import"),false);
+        add(form,pickZip,8);
+        TextView note=label("",14,accent);
+        note.setTextIsSelectable(true);
+        add(form,note,4);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(form);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(strings.get("online"))
+            .setView(scroll).setNegativeButton(android.R.string.cancel,null).show();
+        go.setOnClickListener(v->{
+            String version=input.getText().toString();
+            if(Schemas.group(version)==null){input.setError(strings.get("online_bad"));return;}
+            boolean test=preview.isChecked();
+            go.setEnabled(false);pickZip.setEnabled(false);input.setEnabled(false);preview.setEnabled(false);
+            note.setText(strings.get("online_busy"));
+            new Thread(()->{
+                String page=null,error=null;
+                try{page=OnlineRules.page(version,test);}
+                catch(OnlineRules.Mismatch ex){error=strings.get("online_missing",ex.expected,ex.actual);}
+                catch(Exception ex){error=ex.toString();}
+                String target=page,message=error;
+                runOnUiThread(()->{
+                    if(!dialog.isShowing()||isFinishing()||isDestroyed())return;
+                    go.setEnabled(true);pickZip.setEnabled(true);input.setEnabled(true);preview.setEnabled(true);
+                    note.setText(target==null?message:target);
+                    if(target!=null&&dialog.getWindow().getDecorView().hasWindowFocus())browse(target);
+                });
+            },"rule-page").start();
+        });
+        pickZip.setOnClickListener(v->{
+            String group=Schemas.group(input.getText().toString());
+            if(group==null){input.setError(strings.get("online_bad"));return;}
+            pendingOnline=group+(preview.isChecked()?"-preview":"");
+            dialog.dismiss();
+            if(guideDialog!=null)guideDialog.dismiss();
+            pick(IMPORT_ONLINE);
+        });
+    }
+
+    private void loadSaved(java.io.File saved){
+        Catalog state=catalog;
+        state.busy=true;
+        render();
+        new Thread(()->{
+            try {
+                Schemas db=Schemas.zip(saved);
+                state.label=strings.get("active_schema",db.version,db.count,saved.getName());
+                state.current=db;
+                state.onlineMessage=strings.get("online_saved")+" · "+state.label;
+            }catch(Exception ex){state.error=ex.toString();}
+            finally{state.busy=false;}
+        },"saved-rules").start();
+    }
+
+    private void addRulePicker(LinearLayout content) {
+        try {
+            java.util.List<BdsRules> options=BdsRules.read(getAssets().open("bds.tsv"));
+            String key=sourceName==null?null:Schemas.detect(sourceName,java.util.Collections.emptyList(),true);
+            onlineGuess=key;
+            android.widget.Spinner picker=new android.widget.Spinner(this);
+            java.util.List<String> labels=new java.util.ArrayList<>();
+            labels.add(strings.get("rules_pick"));
+            int initial=0;
+            for(BdsRules item:options){
+                labels.add(item.toString());
+                if(key!=null?item.key.equals(key):sourceName==null&&catalog.current!=null&&item.build.equals(catalog.current.version))
+                    initial=labels.size()-1;
+            }
+            android.widget.ArrayAdapter<String> adapter=new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,labels){
+                @Override public View getView(int pos,View recycled,android.view.ViewGroup parent){
+                    TextView text=(TextView)super.getView(pos,recycled,parent);
+                    text.setTextColor(textColor);text.setMinHeight(dp(48));return text;
+                }
+            };
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            picker.setAdapter(adapter);
+            picker.setBackgroundColor(border);
+            guidePicker=picker;
+            add(content,actionLink(strings.get("rules_detect"),()->pick(RULE_NAME)),2);
+            add(content,picker,4);
+            Button online=button(strings.get("online"),true);
+            online.setEnabled(!catalog.busy&&(job==null||job.state.finished));
+            online.setOnClickListener(v->{
+                int selected=picker.getSelectedItemPosition();
+                askOnline(selected>0?options.get(selected-1).key:onlineGuess);
+            });
+            add(content,online,8);
+            Button use=button(strings.get("rules_use"),false);
+            Button save=button(strings.get("rules_save"),false);
+            Button download=button(strings.get("rules_download"),false);
+            TextView note=label("",14,muted);
+            add(content,use,8);add(content,save,6);add(content,download,6);add(content,note,4);
+            picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                public void onNothingSelected(android.widget.AdapterView<?> parent){}
+                public void onItemSelected(android.widget.AdapterView<?> parent,View view,int i,long id){
+                    BdsRules item=i==0?null:options.get(i-1);
+                    use.setEnabled(item!=null&&!catalog.busy&&(job==null||job.state.finished));
+                    save.setEnabled(item!=null);
+                    download.setEnabled(item!=null&&item.url!=null);
+                    download.setVisibility(item!=null&&item.url==null?View.GONE:View.VISIBLE);
+                    note.setText(item==null?"":"BDS  "+item.build+"  ·  bds-docs-"+item.url.substring(item.url.lastIndexOf('/')+1).substring(0,8)+"…zip");
+                    use.setOnClickListener(v->{
+                        guideDialog.dismiss();
+                        restore.setChecked(true);
+                        importSchemas(null,false,item.key);
+                    });
+                    save.setOnClickListener(v->{
+                        pendingRules=item.key;
+                        try{
+                            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                                .putExtra(Intent.EXTRA_TITLE,item.fileName()),EXPORT_RULES);
+                        }catch(RuntimeException error){Toast.makeText(MainActivity.this,strings.get("save_failed"),Toast.LENGTH_LONG).show();}
+                    });
+                    download.setOnClickListener(v->browse(item.url));
+                }
+            });
+            picker.setSelection(initial);
+        }catch(java.io.IOException e){add(content,label(e.getMessage(),14,muted),4);}
+    }
+
+    private void exportRules(Uri destination,String key){
+        new Thread(()->{
+            try{
+                for(BdsRules item:BdsRules.read(getAssets().open("bds.tsv"))){
+                    if(!item.key.equals(key))continue;
+                    try(java.io.InputStream pack=getAssets().open("rules/"+key+".gz");
+                        java.io.OutputStream out=getContentResolver().openOutputStream(destination,"wt")){
+                        if(out==null)throw new java.io.IOException(strings.get("save_failed"));
+                        item.export(pack,out);
+                    }
+                    runOnUiThread(()->Toast.makeText(this,strings.get("saved",item.fileName()),Toast.LENGTH_LONG).show());
+                    return;
+                }
+                throw new java.io.IOException(strings.get("save_failed"));
+            }catch(Exception e){
+                runOnUiThread(()->Toast.makeText(this,strings.get("save_failed")+" "+e.getMessage(),Toast.LENGTH_LONG).show());
+            }
+        },"export-rules").start();
     }
 
     private void showDocument(String title, String asset) {
@@ -318,8 +527,7 @@ public final class MainActivity extends Activity {
                 heading.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
                 add(content,heading,i==1?0:16);
                 add(content,label(strings.get("guide"+i+"_text"),15,textColor),6);
-                if(i==3) add(content,actionLink("bedrock-apis/bds-docs",
-                        () -> browse("https://github.com/bedrock-apis/bds-docs")),2);
+                if(i==3) addRulePicker(content);
             }
         } else {
             try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(
@@ -334,7 +542,8 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        showSheet(title,content);
+        android.app.AlertDialog dialog=showSheet(title,content);
+        if(asset==null)guideDialog=dialog;
     }
 
     private void showReferences() {
@@ -405,21 +614,41 @@ public final class MainActivity extends Activity {
 
     private void manageSchemas() {
         java.util.List<String> labels = new java.util.ArrayList<>();
+        labels.add(strings.get("online")+"…");
+        labels.add(strings.get("builtin"));
         labels.add(strings.get("schema_zip"));
         labels.add(strings.get("schema_dir"));
-        labels.add(strings.get("builtin"));
+        java.io.File[] downloaded=OnlineRules.cached(ruleDir());
+        for(java.io.File file:downloaded)labels.add(strings.get("online_saved")+" · "+file.getName());
+        int builtinsIndex=labels.size();
+        java.util.Collections.addAll(labels,Schemas.VERSIONS);
+        int historyIndex=labels.size();
         labels.addAll(catalog.recent.values());
         Uri[] history = catalog.recent.keySet().toArray(new Uri[0]);
         new android.app.AlertDialog.Builder(this).setTitle(strings.get("schema"))
             .setItems(labels.toArray(new String[0]), (dialog,i) -> {
-                if (i==0) pick(SCHEMA_ZIP);
-                else if (i==1) pick(SCHEMA_FOLDER);
-                else if (i==2) { catalog.current=null; catalog.label=null; render(); }
-                else importSchemas(history[i-3], DocumentsContract.isTreeUri(history[i-3]));
+                if(i==0)askOnline(sourceName==null?null:Schemas.detect(sourceName,java.util.Collections.emptyList(),true));
+                else if(i==1){catalog.current=null;catalog.label=null;render();}
+                else if(i==2)pick(SCHEMA_ZIP);
+                else if(i==3)pick(SCHEMA_FOLDER);
+                else if(i<builtinsIndex)loadSaved(downloaded[i-4]);
+                else if(i<historyIndex)importSchemas(null,false,Schemas.VERSIONS[i-builtinsIndex]);
+                else {
+                    Uri uri = history[i-historyIndex];
+                    importSchemas(uri, DocumentsContract.isTreeUri(uri));
+                }
             }).setNegativeButton(android.R.string.cancel,null).show();
     }
 
     private void importSchemas(Uri uri, boolean folder) {
+        importSchemas(uri, folder, null);
+    }
+
+    private void importSchemas(Uri uri, boolean folder, String version) {
+        importSchemas(uri,folder,version,null);
+    }
+
+    private void importSchemas(Uri uri,boolean folder,String version,String onlineKey){
         Catalog state=catalog;
         state.busy=true;
         render();
@@ -427,6 +656,12 @@ public final class MainActivity extends Activity {
         java.io.File cache=getCacheDir();
         new Thread(() -> {
             try {
+                if (version != null) {
+                    Schemas db = Schemas.builtin(getAssets().open("rules/" + version + ".gz"));
+                    state.label = strings.get("active_schema", db.version, db.count, version);
+                    state.current = db;
+                    return;
+                }
                 String name=DeviceFiles.name(resolver,uri,folder);
                 Schemas db;
                 if(folder) {
@@ -443,11 +678,12 @@ public final class MainActivity extends Activity {
                                 out.write(buffer,0,n);
                             }
                         }
-                        db=Schemas.zip(zip);
+                        db=onlineKey==null?Schemas.zip(zip):OnlineRules.install(zip,ruleDir(),onlineKey);
                     } finally { zip.delete(); }
                 }
                 state.label=strings.get("active_schema",db.version,db.count,name);
-                state.recent.put(uri,state.label);
+                if(onlineKey==null)state.recent.put(uri,state.label);
+                else state.onlineMessage=state.label;
                 state.current=db;
             } catch(java.io.IOException | RuntimeException e) {
                 state.error=e.toString();
@@ -473,7 +709,26 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==IMPORT_ONLINE){
+            String key=pendingOnline; pendingOnline=null;
+            if(key!=null&&result==RESULT_OK&&data!=null&&data.getData()!=null)importSchemas(data.getData(),false,null,key);
+            return;
+        }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if(request==RULE_NAME){
+            String name=DeviceFiles.name(getContentResolver(),data.getData(),false);
+            String key=Schemas.detect(name,java.util.Collections.emptyList(),true);
+            if(guideDialog==null||!guideDialog.isShowing())showDocument(strings.get("manual"),null);
+            onlineGuess=key;
+            if(guidePicker!=null)guidePicker.setSelection(1+java.util.Arrays.asList(Schemas.VERSIONS).indexOf(key));
+            Toast.makeText(this,name+" · "+(key==null?strings.get("choose_version"):key),Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(request==EXPORT_RULES){
+            exportRules(data.getData(),pendingRules);
+            pendingRules=null;
+            return;
+        }
         if (request == SCHEMA_FOLDER || request == SCHEMA_ZIP) {
             importSchemas(data.getData(), request == SCHEMA_FOLDER);
             return;
@@ -509,17 +764,25 @@ public final class MainActivity extends Activity {
             String outputName = DeviceFiles.name(getContentResolver(), destination, false);
             Job.Source type = sourceRequest == PICK_FOLDER ? Job.Source.FOLDER
                     : sourceRequest == PICK_APK ? Job.Source.APK : isSingle(sourceName) ? Job.Source.SINGLE : Job.Source.ZIP;
-            job = new Job(getApplicationContext(), strings, source, destination, type, pretty.isChecked(), restore.isChecked(), only.isChecked(), outputName, sourceName, catalog.current);
+            job = new Job(getApplicationContext(), strings, source, destination, type, pretty.isChecked(), restore.isChecked(), only.isChecked(), jsonOnly.isChecked(), outputName, sourceName, catalog.current);
             job.start();
             render();
         }
     }
+
+    private android.app.AlertDialog versionDialog;
 
     private void render() {
         handler.removeCallbacks(refresh);
         boolean locked = catalog.busy || (job != null && !job.state.finished);
         schemaButton.setEnabled(!locked);
         updateHint();
+        if(catalog.onlineMessage!=null&&!catalog.busy){
+            restore.setChecked(true);
+            status.setText(catalog.onlineMessage);
+            Toast.makeText(this,catalog.onlineMessage,Toast.LENGTH_LONG).show();
+            catalog.onlineMessage=null;
+        }
         schemaInfo.setText(catalog.busy ? strings.get("schema_busy") :
                 catalog.current == null ? strings.get("builtin") : catalog.label);
         folderButton.setEnabled(!locked);
@@ -532,13 +795,24 @@ public final class MainActivity extends Activity {
             catalog.error=null;
         }
         if (job == null) return;
+        if(job.waiting && !job.isCancelling() && versionDialog==null && !isFinishing()){
+            Job pending=job;
+            versionDialog=new android.app.AlertDialog.Builder(this)
+                .setTitle(strings.get("choose_version"))
+                .setItems(Schemas.VERSIONS,(dialog,i)->pending.select(Schemas.VERSIONS[i]))
+                .setNegativeButton(android.R.string.cancel,(dialog,i)->pending.cancel())
+                .setOnCancelListener(dialog->pending.cancel()).create();
+            versionDialog.setOnDismissListener(dialog->versionDialog=null);
+            versionDialog.show();
+        }
         Job.State state = job.state;
         boolean running = !state.finished;
         folderButton.setEnabled(!running);
         zipButton.setEnabled(!running);
         apkButton.setEnabled(!running);
         only.setEnabled(!running);
-        pretty.setEnabled(!running && !only.isChecked());
+        jsonOnly.setEnabled(!running);
+        pretty.setEnabled(!running);
         restore.setEnabled(!running);
         progress.setVisibility(running ? View.VISIBLE : View.GONE);
         cancelButton.setVisibility(running ? View.VISIBLE : View.GONE);

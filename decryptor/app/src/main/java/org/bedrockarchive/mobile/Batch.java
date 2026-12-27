@@ -32,7 +32,7 @@ final class Batch {
     private final Strings strings;
     private final Mcb mcb;
     private final Set<String> inputPaths = new HashSet<>();
-    private final boolean pretty, restore, only;
+    private final boolean pretty, restore, only, jsonOnly;
     private final Runnable check;
     private final Progress progress;
     private final byte[] buffer = new byte[64 * 1024];
@@ -42,6 +42,12 @@ final class Batch {
     private String conflictRoot = "_conflicts";
 
     Batch(File cache, Strings strings, Mcb mcb, boolean pretty, boolean restore, boolean only, Runnable check, Progress progress) {
+        this(cache, strings, mcb, pretty, restore, only, false, check, progress);
+    }
+
+    Batch(File cache, Strings strings, Mcb mcb, boolean pretty, boolean restore, boolean only,
+          boolean jsonOnly, Runnable check, Progress progress) {
+        this.jsonOnly = jsonOnly;
         this.cache = cache;
         this.strings = strings;
         this.mcb = mcb;
@@ -170,7 +176,7 @@ final class Batch {
             for (Item item : items) {
                 check.run();
                 if (item.open == null) {
-                    if (!only && !insideArchiveTree(item.path) && !item.path.equals(PACK_DIR)
+                    if (!only && !jsonOnly && !insideArchiveTree(item.path) && !item.path.equals(PACK_DIR)
                             && !item.path.endsWith("/" + PACK_DIR)) addDirectory(zip, item.path);
                 } else if (!isArchive(item.path)) {
                     try (InputStream input = item.open.open()) {
@@ -197,7 +203,7 @@ final class Batch {
                 }
             }
             if (only && result.mcbFound == 0) throw new Strings.Problem("no_mcb");
-            if (archives.isEmpty() && result.mcbFound == 0 && !allowLoosePacks) {
+            if (archives.isEmpty() && result.mcbFound == 0 && !allowLoosePacks && !(jsonOnly && result.copied > 0)) {
                 throw new Strings.Problem("no_archives");
             }
         }
@@ -306,7 +312,7 @@ final class Batch {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         readUpTo(content, bytes, 4);
         boolean binary = Mcb.hasMagic(bytes.toByteArray()) || Mcb.isFile(path);
-        if (only && !binary) return false;
+        if (!binary && (only || (jsonOnly && !isJson(path)))) return false;
         if (binary) result.mcbFound++;
         boolean formatJson = !conflict && pretty && isJson(path) && !binary;
         byte[] replacement = null;
@@ -319,7 +325,7 @@ final class Batch {
                     if (!target.equals(path) && (inputPaths.contains(target) || files.containsKey(target) || blocked(target))) {
                         throw new Strings.Problem("output_conflict", target);
                     }
-                    replacement = mcb.decode(bytes.toByteArray(), check).getBytes(StandardCharsets.UTF_8);
+                    replacement = mcb.decode(bytes.toByteArray(), check, pretty).getBytes(StandardCharsets.UTF_8);
                     path = target;
                     result.mcbDecoded++;
                 } catch (IOException | IllegalArgumentException error) {

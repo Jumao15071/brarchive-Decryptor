@@ -11,8 +11,9 @@ internal sealed class Batch
 {
     private const int JsonLimit = 4 * 1024 * 1024;
     private readonly CancellationToken token;
-    private readonly Schemas external;
-    private readonly bool format, restore, only;
+    private Schemas external;
+    internal Func<string> ChooseVersion { get; set; }
+    private readonly bool format, restore, only, jsonOnly;
     private readonly Action<int, int, string> progress;
     private readonly Stopwatch progressClock = Stopwatch.StartNew();
     private readonly byte[] buffer = new byte[64 * 1024];
@@ -24,6 +25,7 @@ internal sealed class Batch
 
     internal sealed class Result
     {
+        internal string Rule;
         internal int Archives, Failed, Extracted, Copied, Formatted, FormatSkipped, Conflicts;
         internal int McbFound, McbDecoded, McbSkipped;
         internal readonly List<string> Problems = new List<string>();
@@ -35,7 +37,9 @@ internal sealed class Batch
                 Strings.Get("summary_files", Extracted, Copied),
                 Strings.Get("summary_format", Formatted, FormatSkipped),
                 Strings.Get("summary_conflicts", Conflicts));
-            if (McbDecoded + McbSkipped > 0) summary += "\n" + Strings.Get("summary_mcb", McbDecoded, McbSkipped);
+            if (McbFound > 0) summary += "\n" + Strings.Get("summary_mcb", McbDecoded, McbFound - McbDecoded);
+            if (McbFound > McbDecoded) summary += "\n" + Strings.Get("format_note");
+            if (Rule != null) summary += "\nSchema " + Rule;
             return summary;
         }
     }
@@ -46,12 +50,13 @@ internal sealed class Batch
         internal Func<Stream> Open;
     }
 
-    internal Batch(bool format, bool restore, bool only, CancellationToken token, Action<int, int, string> progress, Schemas external = null)
+    internal Batch(bool format, bool restore, bool only, CancellationToken token, Action<int, int, string> progress, Schemas external = null, bool jsonOnly = false)
     {
         this.external = external;
         this.format = format;
         this.restore = restore;
         this.only = only;
+        this.jsonOnly = jsonOnly;
         this.token = token;
         this.progress = progress;
     }
@@ -59,20 +64,21 @@ internal sealed class Batch
     internal Result Run(string source, string destination)
     {
         source = Path.GetFullPath(source);
+        inputName = Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar));
         destination = Path.GetFullPath(destination);
         if (!destination.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             throw new IOException(Strings.Get("zip_extension"));
         if (File.Exists(destination) || Directory.Exists(destination))
             throw new IOException(Strings.Get("output_exists"));
 
-        if (Directory.Exists(source))
+        if ((File.GetAttributes(source) & FileAttributes.Directory) != 0)
         {
             string root = source.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             if (destination.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 throw new IOException(Strings.Get("output_inside_source"));
             return Write(ReadFolder(root), destination);
         }
-        if (File.Exists(source) && IsSingle(source))
+        if (IsSingle(source))
         {
             return Write(new List<Item> { new Item
             {
@@ -80,7 +86,7 @@ internal sealed class Batch
                 Open = () => File.OpenRead(source)
             } }, destination);
         }
-        if (!IsContainer(source) || !File.Exists(source))
+        if (!IsContainer(source))
             throw new IOException(Strings.Get("invalid_source"));
         using (var input = File.OpenRead(source))
         using (var zip = new ZipArchive(input, ZipArchiveMode.Read))
@@ -136,8 +142,24 @@ internal sealed class Batch
         return items;
     }
 
+    private string inputName;
     private Result Write(List<Item> items, string destination)
     {
+        if (restore && external==null) {
+            var key=Schemas.Detect(inputName,items.Where(i=>i.Open!=null).Select(i=>i.Path),true);
+            string cached=null;
+            if(key!=null && !Schemas.Versions.Contains(key)){
+                cached=OnlineRules.Find(key);
+                if(cached==null)key=null;
+            }
+            if (key==null && ChooseVersion!=null) {
+                key=ChooseVersion();
+                if (key==null) throw new OperationCanceledException();
+            }
+            if (key==null) throw new IOException(Strings.Get("choose_version")+"  --schema builtin:<version>");
+            external=cached==null ? Schemas.Builtin(key) : Schemas.Load(cached);
+        }
+        if (restore) result.Rule=external.version;
         items.Sort((left, right) => StringComparer.Ordinal.Compare(left.Path, right.Path));
         var archives = new List<Item>();
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -171,7 +193,7 @@ internal sealed class Batch
                         token.ThrowIfCancellationRequested();
                         if (item.Open == null)
                         {
-                            if (!only && !item.Path.Split('/').Contains(Archive.Marker, StringComparer.OrdinalIgnoreCase))
+                            if (!only && !jsonOnly && !item.Path.Split('/').Contains(Archive.Marker, StringComparer.OrdinalIgnoreCase))
                                 AddDirectory(zip, item.Path);
                         }
                         else if (!Archive.IsArchive(item.Path))
@@ -189,7 +211,7 @@ internal sealed class Batch
                         Report(++done, items.Count, item.Path);
                     }
                     if (only && result.McbFound == 0 && result.Failed == 0) throw new InvalidDataException(Strings.Get("no_mcb"));
-                    if (result.Archives == 0 && result.McbFound == 0)
+                    if (result.Archives == 0 && result.McbFound == 0 && !(jsonOnly && result.Copied > 0))
                         throw new InvalidDataException(Strings.Get("no_archives"));
                     if (result.Archives > 0 && result.Failed == result.Archives && result.McbFound == 0)
                         throw new InvalidDataException(Strings.Get("all_failed") + "\n" + string.Join("\n", result.Problems));
@@ -357,6 +379,7 @@ internal sealed class Batch
             if (binary) result.McbFound++;
             bool json = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
                 || path.EndsWith(".jsonc", StringComparison.OrdinalIgnoreCase);
+            if (jsonOnly && !binary && !json) return false;
             bool process = binary ? restore : pretty && json;
             byte[] replacement = null;
             if (process)
@@ -412,7 +435,8 @@ internal sealed class Batch
             if (memory.Length > JsonLimit) throw new InvalidDataException("MCB exceeds 4 MiB");
             if (path != target && (inputPaths.Contains(target) || files.ContainsKey(target) || IsBlocked(target)))
                 throw new InvalidDataException(Strings.Get("output_conflict", target));
-            byte[] bytes = Archive.Utf8.GetBytes(Mcb.Schema.Decode(memory.ToArray(), token, external));
+            byte[] source = memory.ToArray();
+            byte[] bytes = Archive.Utf8.GetBytes(Mcb.Schema.Decode(source, token, external, format));
             result.McbDecoded++;
             return bytes;
         }

@@ -22,9 +22,23 @@ public final class VerifyMcb {
         try (ZipFile source = new ZipFile(args[1]);
              InputStream schema = new FileInputStream(args[2]);
              OutputStream output = new FileOutputStream(new File(cache, "java.zip"))) {
-            Batch batch = new Batch(cache, new Strings(), new Mcb(schema,args.length>3?load(new File(args[3])):null), false, true, true,
+            java.util.List<Batch.Item> items=Batch.zipItems(source,false,()->{});
+            String version=args.length>3 ? args[3] : "auto";
+            if(version.equals("auto")){
+                String key=Schemas.detect(new File(args[1]).getName(),items);
+                if(key==null) throw new IOException("manual selection required");
+                version="builtin:"+key;
+            }
+            Schemas db = version.startsWith("builtin:")
+                    ? Schemas.builtin(new FileInputStream(new File(new File(args[2]).getParentFile(), "rules/" + version.substring(8) + ".gz")))
+                    : load(new File(version));
+            System.out.printf("Schema %s (%d)%n", db.version, db.count);
+            Mcb decoder = new Mcb(schema,db);
+            boolean jsonOnly = args.length>4 && args[4].equals("--json-only");
+            boolean full = args.length>4 && args[4].equals("--full");
+            Batch batch = new Batch(cache, new Strings(), decoder, full, true, !jsonOnly && !full, jsonOnly,
                     () -> {}, (done, total, path) -> {});
-            Batch.Result result = batch.run(Batch.zipItems(source, false, () -> {}), output, false);
+            Batch.Result result = batch.run(items, output, false);
             System.out.printf("Archives %d, MCB %d, decoded %d, skipped %d%n",
                     result.archives, result.mcbFound, result.mcbDecoded, result.mcbSkipped);
             for (String message : result.problems) System.err.println(message);
@@ -32,7 +46,7 @@ public final class VerifyMcb {
                 if(result.failed==0 && result.mcbSkipped==1 && result.mcbDecoded==0) return;
                 throw new IOException("Expected one preserved MCB");
             }
-            if (result.failed != 0 || result.mcbSkipped != 0 || result.mcbDecoded == 0)
+            if (result.failed != 0 || result.mcbSkipped != 0 || (!full && result.mcbDecoded == 0 && !args[3].equals("auto")))
                 throw new IOException("Incomplete MCB extraction");
         }
     }

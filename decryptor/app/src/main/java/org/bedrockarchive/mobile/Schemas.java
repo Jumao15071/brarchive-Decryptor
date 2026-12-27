@@ -180,6 +180,66 @@ final class Schemas {
         roots.get(key).add(doc);
     }
 
+    static final String[] VERSIONS = { "1.27.0-preview", "1.26.70", "1.26.60", "1.26.50", "1.26.40", "1.26.30", "1.26.20", "1.26.10", "1.26.0", "1.21.130" };
+    boolean bundled;
+    static String group(String version){
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("^(?:1[.])?([0-9]{2})[.]([0-9]{1,5})(?:[.][0-9]{1,5})?$").matcher(version.trim());
+        if(!m.matches()) return null;
+        return "1."+m.group(1)+"."+(Integer.parseInt(m.group(2))/10*10);
+    }
+
+    static String detect(String name,List<Batch.Item> items){return detect(name,items,false);}
+    static String detect(String name, List<Batch.Item> items,boolean allowNew) {
+        Set<String> signals = new HashSet<>();
+        Map<String,Set<String>> roots = new HashMap<>();
+        java.util.regex.Pattern pattern=java.util.regex.Pattern.compile("^(.*?)(?:(behavior_packs|resource_packs)/)?vanilla_(1\\.[0-9]{1,5}\\.[0-9]{1,5})/manifest\\.json$");
+        for(Batch.Item item:items) {
+            if(item.open==null) continue;
+            String path=item.path.toLowerCase(Locale.ROOT);
+            if(!path.endsWith("/manifest.json")) continue;
+            java.util.regex.Matcher m=pattern.matcher(path);
+            if(m.matches()) roots.computeIfAbsent(m.group(1)+m.group(2),k->new HashSet<>()).add(m.group(3));
+        }
+        boolean tree=false;
+        for(Set<String> versions:roots.values()){
+            tree |= versions.size()>=2;
+            signals.add(group(Collections.max(versions,Comparator.comparingLong(Schemas::gameRank))));
+        }
+        boolean preview=name.toLowerCase(Locale.ROOT).contains("preview")||name.contains("预览")||name.contains("預覽");
+        boolean named=false;
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?:^|[^0-9.])(1\\.[0-9]{1,5}\\.[0-9]{1,5})(?:\\.([0-9]{1,5}))?(?![0-9]|\\.[0-9])").matcher(name);
+        while(m.find()){
+            named=true;
+            signals.add(group(m.group(1)));
+            preview |= "1.27.0".equals(m.group(1)) && "22".equals(m.group(2));
+        }
+        if((!named&&!tree)||signals.size()!=1||signals.contains(null))return null;
+        String key=signals.iterator().next()+(preview?"-preview":"");
+        return allowNew||Arrays.asList(VERSIONS).contains(key)?key:null;
+    }
+
+    private static long gameRank(String version){
+        String[] parts=version.split("[.]");
+        return Long.parseLong(parts[1])*100000L+Long.parseLong(parts[2]);
+    }
+
+    static Schemas builtin(InputStream stream) throws IOException {
+        Schemas db = new Schemas();
+        db.bundled = true;
+        try (InputStream source = stream;
+             BufferedReader input = new BufferedReader(new InputStreamReader(
+                 new java.util.zip.GZIPInputStream(source), StandardCharsets.UTF_8))) {
+            db.version = input.readLine();
+            for (String line; (line = input.readLine()) != null;) {
+                int tab = line.indexOf('\t');
+                if (tab < 1) throw new IOException("Invalid schema pack");
+                db.register(line.substring(0, tab), obj(new Parser(line.substring(tab + 1)).parse()), false);
+            }
+        }
+        if (db.count == 0) throw new IOException("Empty schema pack");
+        return db;
+    }
+
     private void register(String file,Obj node,boolean info) throws IOException {
         if(info) {
             for(String key:new String[]{"build-version","target_minecraft_version","version"}) {
@@ -196,17 +256,22 @@ final class Schemas {
         ids.put(domain+id,doc);
         paths.put(domain+path("/",file),doc);
         String title=lower(node.str("title").trim().replace("%20"," "));
-        index(alias(title),doc);
-        if(!alias(title).equals(title)) index(title,doc);
+        // A wrapper title may be identical to its required payload key.
+        // Never consume format_version twice or apply Minecraft aliases to protocol packets.
+        boolean wrapper=false;
         if(node.get("properties") instanceof Obj) {
             Obj properties=obj(node.get("properties"));
             if(properties.containsKey("format_version")) {
                 for(String k:properties.keySet()) {
-                    if(!k.equals("format_version") && node.has("required",k) && properties.get(k) instanceof Obj)
+                    if(!k.equals("format_version") && node.has("required",k) && properties.get(k) instanceof Obj) {
+                        if(lower(k).equals(title)) wrapper=true;
                         index(lower(k),new Doc(id,file,doc.version,domain,obj(properties.get(k))));
+                    }
                 }
             }
         }
+        if(!wrapper) index(title,doc);
+        if(domain.equals("minecraft") && !alias(title).equals(title)) index(alias(title),doc);
     }
 
     private static long rank(String s) {
@@ -225,17 +290,19 @@ final class Schemas {
                 if(options!=null) break;
             }
         }
-        Doc best=null;
-        long wanted=rank(target), score=-1;
+        Doc best=null, newest=null;
+        long wanted=rank(target), score=-1, latest=-1;
         if(options!=null) for(Doc doc:options) {
+            if(newest!=null && !newest.domain.equals(doc.domain))
+                throw new IOException("Ambiguous schema domain "+key);
             long v=rank(doc.version);
-            long priority=doc.version.equals(target)?Long.MAX_VALUE:
-                    v>=0 && wanted>=0 && v<=wanted?v+2:
-                    doc.version.isEmpty() || doc.version.equals("MISSING VERSION")?1:-1;
-            if(priority<0) continue;
-            if(best!=null && !best.domain.equals(doc.domain)) throw new IOException("Ambiguous schema domain "+key);
+            if(newest==null || v>latest) { newest=doc; latest=v; }
+            long priority=lower(doc.version).equals(lower(target))?Long.MAX_VALUE:
+                    v>=0 && v<=wanted?v:-1;
             if(priority>score) { best=doc; score=priority; }
         }
+        // Match brax when a numeric header (including 0.0.0) predates all layouts.
+        if(best==null && wanted>=0) best=newest;
         if(best==null) throw new IOException("Missing schema: "+key+" "+target);
         return best;
     }
@@ -250,7 +317,7 @@ final class Schemas {
         if(hash>=0 && hash+1<ref.length()) {
             if(ref.charAt(hash+1)!='/') throw new IOException("Unsupported pointer "+ref);
             for(String p:ref.substring(hash+2).split("/")) {
-                String token=p.replace("~1","/").replace("~0","~");
+                String token=unescape(p).replace("~1","/").replace("~0","~");
                 if(node instanceof Object[]) {
                     int i=Integer.parseInt(token);
                     Object[] array=(Object[])node;
@@ -360,14 +427,28 @@ final class Schemas {
             throw r.error("Unresolved oneOf "+title+" tag "+selected);
         }
 
+        private static boolean protocolLength(String id, String field) {
+            switch (id) {
+                case "/noisedescriptor.json": return field.equals("amplitudes");
+                case "/voxelshapes__serializablevoxelshape.json":
+                    return field.equals("X Coordinates") || field.equals("Y Coordinates") || field.equals("Z Coordinates");
+                case "/voxelshapes__serializablecells.json": return field.equals("Storage");
+                case "/skinimage.json": return field.equals("ImageBytes");
+                case "/availablecommandspacketconstrainedvaluedata.json": return field.equals("Constraint Indices");
+                case "/legacysetslot.json": return field.equals("Slots");
+                default: return false;
+            }
+        }
+
         private Object sequence(Doc doc,Obj node,int depth,String field) throws IOException {
             boolean tuple=node.get("items") instanceof Object[];
             Object[] items=node.arr("items");
             int fixed=tuple?items.length:node.num("minItems",-1);
             if(!tuple && fixed!=node.num("maxItems",-1)) fixed=-1;
-            if((doc.id.endsWith("/noisedescriptor.json") && field.equals("amplitudes")) ||
-               (doc.id.endsWith("/minecraft_behavior.jump_around_target.json") && field.equals("jump_angles")) ||
-               (doc.id.endsWith("/particle_curve_bezier.json") && field.equals("nodes"))) fixed=-1;
+            if((doc.id.endsWith("/server/biome/1.26.30/noisedescriptor.json") && field.equals("amplitudes")) ||
+               (doc.id.endsWith("/server/entity/1.26.20/minecraft_behavior.jump_around_target.json") && field.equals("jump_angles")) ||
+               (doc.id.endsWith("/client/particles/1.27.0/particle_curve_bezier.json") && field.equals("nodes") && node.num("x-ordinal-index",-1)==0)) fixed=-1;
+            if (doc.domain.equals("protocol") && protocolLength(doc.id, field)) fixed = -1;
             int count=limit(fixed<0?r.length():fixed);
             if(!node.containsKey("items")) throw r.error("Missing array items");
             if(tuple && count>items.length) throw r.error("Tuple length");

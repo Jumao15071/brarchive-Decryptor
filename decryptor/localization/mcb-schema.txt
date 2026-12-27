@@ -57,3 +57,4 @@ record Trade wants=*choice gives=*choice trader_exp=u32 max_uses=i32 reward_exp=
 record TradeItem quantity=Quantity item=string -=hex00020000000000000000 price_multiplier=f32
 record Quantity min=u32 max=u32
 
+

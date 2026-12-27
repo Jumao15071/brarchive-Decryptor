@@ -31,3 +31,5 @@ android.applicationVariants.configureEach { variant ->
         outputFileName = "brarchive解包器-v${variant.versionName}.apk"
     }
 }
+
+dependencies { implementation 'wang.harlon.quickjs:wrapper-android:3.2.3' }

@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 
-// Test only the extraction core without requesting interactive UAC approval on CI.
+// Command-line probe for the extraction core.
 internal static class VerifyWindows
 {
     static int Main(string[] args)
@@ -10,7 +10,7 @@ internal static class VerifyWindows
         try
         {
             var schemas = args.Length == 6 ? Schemas.Load(args[5]) : null;
-            var result = new Batch(true, true, args[3] == "--mcb-only", CancellationToken.None, null, schemas)
+            var result = new Batch(true, args[3] != "--raw-mcb", args[3] == "--mcb-only" || args[3] == "--raw-mcb", CancellationToken.None, null, schemas, args[3] == "--json-only")
                 .Run(args[1], args[2]);
             Console.WriteLine(result.Summary());
             foreach (var problem in result.Problems) Console.Error.WriteLine(problem);

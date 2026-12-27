@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -7,49 +6,38 @@ using System.Security.Principal;
 
 internal static class Startup
 {
-    internal const string RetryFlag = "--elevation-requested";
-    internal enum Result { Continue, Exit, Denied }
-
-    internal static bool IsAdministrator()
+    internal static string Input(string[] args)
     {
-        using (var identity = WindowsIdentity.GetCurrent())
-            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        return args.Length == 1 ? args[0] : null;
     }
 
-    // Only the actual Windows token grants access. The marker just prevents a prompt loop.
-    internal static Result Check(bool administrator, bool cli, bool retry, Func<bool> confirm, Action elevate)
+    internal static bool IsAdmin()
     {
-        if (administrator) return Result.Continue;
-        if (cli || retry) return Result.Denied;
-        if (!confirm()) return Result.Exit;
-        try { elevate(); }
-        catch (Win32Exception error)
-        {
-            if (error.NativeErrorCode != 1223) throw; // ERROR_CANCELLED
-        }
-        return Result.Exit;
+        using (var user = WindowsIdentity.GetCurrent())
+            return new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    internal static ProcessStartInfo Request(string source)
+    // One task only. No shell command, script, configuration file or user-supplied executable.
+    internal static ProcessStartInfo Request(string input, string output, string schema, int flags)
     {
-        string arguments = RetryFlag;
-        if (!string.IsNullOrEmpty(source))
-        {
-            string path = Path.GetFullPath(source);
-            int trailing = path.Length - path.TrimEnd('\\').Length;
-            arguments += " \"" + path + new string('\\', trailing) + "\"";
-        }
-        return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, arguments)
-        {
-            UseShellExecute = true,
-            Verb = "runas",
-            WorkingDirectory = Environment.SystemDirectory,
-            ErrorDialog = false
+        string arguments = "--one-task " + flags + " " + Quote(input) + " " + Quote(output) + " " + Quote(schema);
+        return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, arguments) {
+            Verb = "runas", UseShellExecute = true, WorkingDirectory = Environment.SystemDirectory
         };
     }
 
-    internal static void Elevate(string source)
+    internal static ProcessStartInfo SaveRequest(string file,string hash,bool changes)
     {
-        using (Process child = Process.Start(Request(source))) { }
+        return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
+            "--save-result "+(changes?"changes ":"zip ")+Quote(file)+" "+Quote(hash)) {
+            Verb="runas",UseShellExecute=true,WorkingDirectory=Environment.SystemDirectory
+        };
+    }
+
+    private static string Quote(string value)
+    {
+        if (value.IndexOf('"') >= 0) throw new ArgumentException("Invalid path");
+        int trailing = value.Length - value.TrimEnd('\\').Length;
+        return "\"" + value + new string('\\', trailing) + "\"";
     }
 }

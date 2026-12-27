@@ -61,6 +61,11 @@ final class Mcb {
     }
 
     String decode(byte[] source, Runnable check) throws IOException {
+        return decode(source, check, true);
+    }
+
+    String decode(byte[] source, Runnable check, boolean pretty) throws IOException {
+        Schemas rules = external;
         if (!hasMagic(source)) throw new IOException("Invalid MCB header");
         Reader reader = new Reader(source, check);
         String version = reader.u16() + "." + reader.u16() + "." + reader.u16();
@@ -72,14 +77,14 @@ final class Mcb {
         if (!metadata.isEmpty()) version += "+" + metadata;
         String key = reader.string();
         String root = roots.get(key + " " + layoutVersion);
-        if (external == null && root == null) throw new IOException("Unsupported MCB document or version: " + key + " " + version);
+        if (rules == null && root == null) throw new IOException("Unsupported MCB document or version: " + key + " " + version);
         Map<String, Object> output = new LinkedHashMap<>();
         if (!key.equals("tiers")) output.put("format_version", version);
-        output.put(key, external == null ? reader.value(root) : external.decode(reader,key,layoutVersion));
+        output.put(key, rules == null ? reader.value(root) : rules.decode(reader,key,layoutVersion));
         if (reader.bytes.hasRemaining()) throw reader.error("Trailing bytes: "+key+" "+version);
         StringBuilder json = new StringBuilder();
         writeJson(json, output);
-        return JsonLayout.format(json.toString(), check);
+        return pretty ? JsonLayout.format(json.toString(), check) : json.toString();
     }
 
     static int hash(String key) {

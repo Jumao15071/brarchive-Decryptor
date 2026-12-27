@@ -1,0 +1,29 @@
+{
+  "title": "Camera Document",
+  "$id": "/client/camera/0.0.0/CameraDocument.json",
+  "x-format-version": "0.0.0",
+  "type": "object",
+  "required": [
+    "description",
+    "components"
+  ],
+  "properties": {
+    "description": {
+      "type": "object",
+      "x-ordinal-index": 0,
+      "required": [
+        "identifier"
+      ],
+      "properties": {
+        "identifier": {
+          "type": "string",
+          "x-ordinal-index": 0
+        }
+      }
+    },
+    "components": {
+      "$ref": "/server/camera/1.21.100/CameraDefinitions.json",
+      "x-ordinal-index": 1
+    }
+  }
+}

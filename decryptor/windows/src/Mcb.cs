@@ -14,6 +14,8 @@ internal sealed class Mcb
     private readonly Dictionary<uint, string[]> components = new Dictionary<uint, string[]>();
     private readonly Dictionary<string, string[]> records = new Dictionary<string, string[]>(StringComparer.Ordinal);
 
+
+
     internal Mcb(Stream schema)
     {
         using (var reader = new StreamReader(schema, Archive.Utf8))
@@ -51,7 +53,46 @@ internal sealed class Mcb
         return path.EndsWith(".mcb", StringComparison.OrdinalIgnoreCase);
     }
 
-    internal string Decode(byte[] source, CancellationToken token, Schemas external)
+    // Framework JavaScriptSerializer normalizes IEEE negative zero to 0.
+    // Preserve the sign and enough digits to read back the original binary number.
+    private static void WriteJson(System.Text.StringBuilder b, object value, JavaScriptSerializer serializer)
+    {
+        if (value is float || value is double)
+        {
+            double n = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+            if (n == 0 && BitConverter.DoubleToInt64Bits(n) < 0) b.Append("-0.0");
+            else b.Append(((IFormattable)value).ToString("R", CultureInfo.InvariantCulture));
+            return;
+        }
+        var map = value as IDictionary<string, object>;
+        var list = value as System.Collections.IEnumerable;
+        bool first = true;
+        if (map != null)
+        {
+            b.Append('{');
+            foreach (var pair in map)
+            {
+                if (!first) b.Append(',');
+                first = false;
+                b.Append(serializer.Serialize(pair.Key)).Append(':');
+                WriteJson(b, pair.Value, serializer);
+            }
+            b.Append('}');
+        }
+        else if (list != null && !(value is string))
+        {
+            b.Append('[');
+            foreach (object child in list)
+            {
+                if (!first) b.Append(',');
+                first = false;
+                WriteJson(b, child, serializer);
+            }
+            b.Append(']');
+        }
+        else b.Append(serializer.Serialize(value));
+    }
+    internal string Decode(byte[] source, CancellationToken token, Schemas external, bool pretty = true)
     {
         if (!HasMagic(source)) throw new InvalidDataException("Invalid MCB header");
         using (var reader = new Reader(this, source, token))
@@ -65,15 +106,16 @@ internal sealed class Mcb
             string layoutVersion = version;
             if (metadata.Length != 0) version += "+" + metadata;
             string key = reader.Text();
-            string root=null;
-            if (external == null && !roots.TryGetValue(key + " " + layoutVersion, out root))
-                throw new InvalidDataException("Unsupported MCB document or version: " + key + " " + version);
+            if (external == null) throw new InvalidOperationException(Strings.Get("choose_version"));
             var output = new Dictionary<string, object>(StringComparer.Ordinal);
             if (key != "tiers") output.Add("format_version", version);
-            output.Add(key, external == null ? reader.Value(root) : external.decode(reader,key,layoutVersion));
+            output.Add(key, external.decode(reader,key,layoutVersion));
             if (reader.Remaining != 0) throw reader.Error("Trailing bytes: "+key+" "+version);
             var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-            return JsonLayout.Format(serializer.Serialize(output), token);
+            var buffer = new System.Text.StringBuilder();
+            WriteJson(buffer, output, serializer);
+            string json = buffer.ToString();
+            return pretty ? JsonLayout.Format(json, token) : json;
         }
     }
 

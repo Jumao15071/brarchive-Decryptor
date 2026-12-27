@@ -130,6 +130,7 @@ internal sealed class Schemas
     }
 
     internal static Schemas Load(string source) {
+        if (source.StartsWith("builtin:", StringComparison.Ordinal)) return Builtin(source.Substring(8));
         var db=new Schemas();
         if(Directory.Exists(source)) {
             var files=new List<string>();
@@ -201,6 +202,61 @@ internal sealed class Schemas
         roots[key].Add(doc);
     }
 
+    internal static readonly string[] Versions = { "1.27.0-preview", "1.26.70", "1.26.60", "1.26.50", "1.26.40", "1.26.30", "1.26.20", "1.26.10", "1.26.0", "1.21.130" };
+    internal bool Bundled;
+    // A vanilla pack tree includes historic versions. Compare numeric maxima per root.
+    internal static string Group(string version) {
+        var m=Regex.Match(version.Trim(),@"^(?:1\.)?([0-9]{2})\.([0-9]{1,5})(?:\.[0-9]{1,5})?$");
+        if(!m.Success)return null;
+        return "1."+m.Groups[1].Value+"."+(int.Parse(m.Groups[2].Value)/10*10);
+    }
+
+    internal static string Detect(string name, IEnumerable<string> paths,bool allowNew=false) {
+        var signals = new HashSet<string>();
+        var candidates = new Dictionary<string,HashSet<Version>>();
+        var pattern = new Regex(@"^(.*?)(?:(behavior_packs|resource_packs)/)?vanilla_(1\.[0-9]{1,5}\.[0-9]{1,5})/manifest\.json$",RegexOptions.IgnoreCase);
+        foreach (var path in paths) {
+            if (!path.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase)) continue;
+            var m = pattern.Match(path);
+            if (!m.Success) continue;
+            string root=m.Groups[1].Value+m.Groups[2].Value;
+            if (!candidates.ContainsKey(root)) candidates[root]=new HashSet<Version>();
+            candidates[root].Add(new Version(m.Groups[3].Value));
+        }
+        bool tree=false;
+        foreach (var versions in candidates.Values) {
+            signals.Add(Group(versions.Max().ToString()));
+            tree |= versions.Count>=2;
+        }
+        bool preview=Regex.IsMatch(name, "preview|预览|預覽", RegexOptions.IgnoreCase);
+        bool named=false;
+        foreach (Match m in Regex.Matches(name,@"(?:^|[^0-9.])(1\.[0-9]{1,5}\.[0-9]{1,5})(?:\.([0-9]{1,5}))?(?![0-9]|\.[0-9])")) {
+            named=true;
+            signals.Add(Group(m.Groups[1].Value));
+            preview |= m.Groups[1].Value=="1.27.0" && m.Groups[2].Value=="22";
+        }
+        if ((!named && !tree) || signals.Count!=1 || signals.Contains(null)) return null;
+        string key=signals.First()+(preview ? "-preview" : "");
+        return allowNew || Versions.Contains(key) ? key : null;
+    }
+
+    internal static Schemas Builtin(string name) {
+        if (!Versions.Contains(name)) throw new IOException("Unknown schema version: " + name);
+        var db = new Schemas { Source = name, Bundled = true };
+        using (var stream = typeof(Schemas).Assembly.GetManifestResourceStream("rules." + name))
+        using (var gzip = new GZipStream(stream, CompressionMode.Decompress))
+        using (var input = new StreamReader(gzip, Archive.Utf8)) {
+            db.version = input.ReadLine();
+            for (string line; (line = input.ReadLine()) != null;) {
+                int tab = line.IndexOf('\t');
+                if (tab < 1) throw new IOException("Invalid schema pack " + name);
+                db.register(line.Substring(0, tab), obj(new Parser(line.Substring(tab + 1)).Parse()), false);
+            }
+        }
+        if (db.count == 0) throw new IOException("Empty schema pack " + name);
+        return db;
+    }
+
     private void register(string file,Obj node,bool info) {
         if(info) {
             foreach(string key in new string[]{"build-version","target_minecraft_version","version"}) {
@@ -217,17 +273,22 @@ internal sealed class Schemas
         paths.Add(domain+path("/",file),doc);
         if(++count>10000) throw new IOException("Too many schema files");
         string title=lower(node.str("title").Trim().Replace("%20"," "));
-        index(alias(title),doc);
-        if(!alias(title).Equals(title)) index(title,doc);
+        // A wrapper title may be identical to its required payload key.
+        // Never consume format_version twice or apply Minecraft aliases to protocol packets.
+        bool wrapper=false;
         if(node.get("properties") is Obj) {
             Obj properties=obj(node.get("properties"));
             if(properties.ContainsKey("format_version")) {
                 foreach(string k in properties.Keys) {
-                    if(!k.Equals("format_version") && node.has("required",k) && properties.get(k) is Obj)
+                    if(!k.Equals("format_version") && node.has("required",k) && properties.get(k) is Obj) {
+                        if(lower(k).Equals(title)) wrapper=true;
                         index(lower(k),new Doc(id,file,doc.version,domain,obj(properties.get(k))));
+                    }
                 }
             }
         }
+        if(!wrapper) index(title,doc);
+        if(domain.Equals("minecraft") && !alias(title).Equals(title)) index(alias(title),doc);
     }
 
     private Doc select(string key,string target) {
@@ -237,17 +298,19 @@ internal sealed class Schemas
             foreach(string suffix in new[]{""," document"," file"})
                 if(roots.TryGetValue(words+suffix,out options)) break;
         }
-        Doc best=null;
-        long wanted=rank(target), score=-1;
+        Doc best=null, newest=null;
+        long wanted=rank(target), score=-1, latest=-1;
         if(options!=null) foreach(Doc doc in options) {
+            if(newest!=null && !newest.domain.Equals(doc.domain))
+                throw new IOException("Ambiguous schema domain "+key);
             long v=rank(doc.version);
-            long priority=doc.version.Equals(target)?long.MaxValue:
-                    v>=0 && wanted>=0 && v<=wanted?v+2:
-                    doc.version.Length==0 || doc.version.Equals("MISSING VERSION")?1:-1;
-            if(priority<0) continue;
-            if(best!=null && !best.domain.Equals(doc.domain)) throw new IOException("Ambiguous schema domain "+key);
+            if(newest==null || v>latest) { newest=doc; latest=v; }
+            long priority=lower(doc.version).Equals(lower(target))?long.MaxValue:
+                    v>=0 && v<=wanted?v:-1;
             if(priority>score) { best=doc; score=priority; }
         }
+        // Match brax when a numeric header (including 0.0.0) predates all layouts.
+        if(best==null && wanted>=0) best=newest;
         if(best==null) throw new IOException("Missing schema: "+key+" "+target);
         return best;
     }
@@ -262,7 +325,7 @@ internal sealed class Schemas
         if(hash>=0 && hash+1<reference.Length) {
             if(reference[hash+1]!='/') throw new IOException("Unsupported pointer "+reference);
             foreach(string p in reference.Substring(hash+2).Split('/')) {
-                string token=p.Replace("~1","/").Replace("~0","~");
+                string token=Uri.UnescapeDataString(p).Replace("~1","/").Replace("~0","~");
                 if(node is object[]) {
                     int i=int.Parse(token,CultureInfo.InvariantCulture);
                     object[] array=(object[])node;
@@ -372,14 +435,28 @@ internal sealed class Schemas
             throw r.Error("Unresolved oneOf "+title+" tag "+selected);
         }
 
+        private static bool ProtocolLength(string id, string field) {
+            switch (id) {
+                case "/noisedescriptor.json": return field=="amplitudes";
+                case "/voxelshapes__serializablevoxelshape.json":
+                    return field=="X Coordinates" || field=="Y Coordinates" || field=="Z Coordinates";
+                case "/voxelshapes__serializablecells.json": return field=="Storage";
+                case "/skinimage.json": return field=="ImageBytes";
+                case "/availablecommandspacketconstrainedvaluedata.json": return field=="Constraint Indices";
+                case "/legacysetslot.json": return field=="Slots";
+                default: return false;
+            }
+        }
+
         private object sequence(Doc doc,Obj node,int depth,string field) {
             bool tuple=node.get("items") is object[];
             object[] items=node.arr("items");
             int fixedCount=tuple?items.Length:node.num("minItems",-1);
             if(!tuple && fixedCount!=node.num("maxItems",-1)) fixedCount=-1;
-            if((doc.id.EndsWith("/noisedescriptor.json") && field.Equals("amplitudes")) ||
-               (doc.id.EndsWith("/minecraft_behavior.jump_around_target.json") && field.Equals("jump_angles")) ||
-               (doc.id.EndsWith("/particle_curve_bezier.json") && field.Equals("nodes"))) fixedCount=-1;
+            if((doc.id.EndsWith("/server/biome/1.26.30/noisedescriptor.json") && field.Equals("amplitudes")) ||
+               (doc.id.EndsWith("/server/entity/1.26.20/minecraft_behavior.jump_around_target.json") && field.Equals("jump_angles")) ||
+               (doc.id.EndsWith("/client/particles/1.27.0/particle_curve_bezier.json") && field.Equals("nodes") && node.num("x-ordinal-index",-1)==0)) fixedCount=-1;
+            if (doc.domain=="protocol" && ProtocolLength(doc.id, field)) fixedCount = -1;
             int count=limit(fixedCount<0?r.Length():fixedCount);
             if(!node.ContainsKey("items")) throw r.Error("Missing array items");
             if(tuple && count>items.Length) throw r.Error("Tuple length");
